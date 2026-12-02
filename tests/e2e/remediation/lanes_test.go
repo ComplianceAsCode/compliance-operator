@@ -1,10 +1,9 @@
-package serial_e2e
+package remediation_e2e
 
 import (
 	"context"
 	"fmt"
 	"log"
-	"os"
 	"regexp"
 	"testing"
 
@@ -17,37 +16,6 @@ import (
 	compv1alpha1 "github.com/ComplianceAsCode/compliance-operator/pkg/apis/compliance/v1alpha1"
 	"github.com/ComplianceAsCode/compliance-operator/tests/e2e/framework"
 )
-
-var brokenContentImagePath string
-var contentImagePath string
-
-func TestMain(m *testing.M) {
-	f := framework.NewFramework(framework.WithTestPools())
-	err := f.SetUp()
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	contentImagePath = os.Getenv("CONTENT_IMAGE")
-	if contentImagePath == "" {
-		fmt.Println("Please set the 'CONTENT_IMAGE' environment variable")
-		os.Exit(1)
-	}
-
-	brokenContentImagePath = os.Getenv("BROKEN_CONTENT_IMAGE")
-
-	if brokenContentImagePath == "" {
-		fmt.Println("Please set the 'BROKEN_CONTENT_IMAGE' environment variable")
-		os.Exit(1)
-	}
-	exitCode := m.Run()
-	if exitCode == 0 || (exitCode > 0 && f.CleanUpOnError()) {
-		if err = f.TearDown(); err != nil {
-			log.Fatal(err)
-		}
-	}
-	os.Exit(exitCode)
-}
 
 // remediationSuffix matches the "-<number>" the operator appends when a single
 // rule's fix produces more than one object. It mirrors remediationSuffixRegex

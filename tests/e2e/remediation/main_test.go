@@ -21,7 +21,7 @@ var brokenContentImagePath string
 var contentImagePath string
 
 func TestMain(m *testing.M) {
-	f := framework.NewFramework()
+	f := framework.NewFramework(framework.WithTestPools())
 	err := f.SetUp()
 	if err != nil {
 		log.Fatal(err)
