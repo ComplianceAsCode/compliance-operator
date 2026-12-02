@@ -9,7 +9,6 @@ import (
 	"time"
 
 	compv1alpha1 "github.com/ComplianceAsCode/compliance-operator/pkg/apis/compliance/v1alpha1"
-	"github.com/ComplianceAsCode/compliance-operator/pkg/utils"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -95,9 +94,6 @@ func (f *Framework) waitForLockScansGone(t *testing.T, locks []string) {
 	var names []string
 	for _, l := range locks {
 		names = append(names, l, l+"-master", l+"-worker")
-		if role := f.WorkerScanRole(); role != "worker" {
-			names = append(names, l+"-"+role)
-		}
 	}
 	err := wait.PollImmediate(RetryInterval, scanReleaseTimeout, func() (bool, error) {
 		for _, n := range names {
@@ -114,24 +110,10 @@ func (f *Framework) waitForLockScansGone(t *testing.T, locks []string) {
 	}
 }
 
-// WorkerScanRole is the role the scan tests scan workers with: the spare
-// workers when the suite has lanes that left some, otherwise every worker.
-func (f *Framework) WorkerScanRole() string {
-	if f.haveSpares {
-		return SpareRole
-	}
-	return "worker"
-}
-
-// WorkerScanSelector is the node selector for WorkerScanRole().
-func (f *Framework) WorkerScanSelector() map[string]string {
-	return utils.GetNodeRoleSelector(f.WorkerScanRole())
-}
-
-// WorkerScanSetting creates a ScanSetting named name that copies the default
-// one but scans the masters and WorkerScanRole(), after applying any changes
-// in adjust, and deletes it when the test ends.
-func (f *Framework) WorkerScanSetting(t *testing.T, name string, adjust ...func(*compv1alpha1.ScanSetting)) *compv1alpha1.ScanSetting {
+// CopyDefaultScanSetting creates a ScanSetting named name that copies the
+// default one, with the changes adjust makes to it, and deletes it when the
+// test ends.
+func (f *Framework) CopyDefaultScanSetting(t *testing.T, name string, adjust func(*compv1alpha1.ScanSetting)) *compv1alpha1.ScanSetting {
 	t.Helper()
 	def := &compv1alpha1.ScanSetting{}
 	if err := f.Client.Get(context.TODO(), types.NamespacedName{Name: "default", Namespace: f.OperatorNamespace}, def); err != nil {
@@ -139,10 +121,7 @@ func (f *Framework) WorkerScanSetting(t *testing.T, name string, adjust ...func(
 	}
 	ss := def.DeepCopy()
 	ss.ObjectMeta = metav1.ObjectMeta{Name: name, Namespace: f.OperatorNamespace}
-	ss.Roles = []string{"master", f.WorkerScanRole()}
-	for _, a := range adjust {
-		a(ss)
-	}
+	adjust(ss)
 	if err := f.Client.Create(context.TODO(), ss, nil); err != nil {
 		t.Fatalf("failed to create ScanSetting %s: %s", name, err)
 	}
@@ -158,7 +137,7 @@ func (f *Framework) ExtendingTailoredProfile(t *testing.T, name, extends string)
 	t.Helper()
 	// A node profile's scans are named <name>-<role>, and the operator puts
 	// scan names in label values, which can be at most 63 characters long.
-	for _, role := range []string{"master", f.WorkerScanRole()} {
+	for _, role := range []string{"master", "worker"} {
 		if scan := name + "-" + role; len(scan) > 63 {
 			t.Fatalf("TailoredProfile name %q is too long: scan %q would be over the 63-character label limit", name, scan)
 		}

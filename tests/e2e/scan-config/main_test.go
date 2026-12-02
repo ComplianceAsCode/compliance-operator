@@ -3086,8 +3086,9 @@ func TestSuiteScan(t *testing.T) {
 	f := framework.Global
 	suiteName := "test-suite-two-scans"
 	workerScanName := fmt.Sprintf("%s-workers-scan", suiteName)
-	// Scan the spare workers, not the lane nodes other tests reboot.
-	selectWorkers := f.WorkerScanSelector()
+	selectWorkers := map[string]string{
+		"node-role.kubernetes.io/worker": "",
+	}
 
 	masterScanName := fmt.Sprintf("%s-masters-scan", suiteName)
 	selectMasters := map[string]string{
@@ -3235,7 +3236,6 @@ func TestScanHasProfileGUID(t *testing.T) {
 	f := framework.Global
 	f.HoldScanLocks(t, "ocp4-cis", "ocp4-moderate", "ocp4-moderate-node", "rhcos4-moderate")
 	bindingName := framework.GetObjNameFromTest(t)
-	role := f.WorkerScanRole()
 	tpName := "test-scan-have-profile-guid-tp"
 	// This is the profileGUID for the redhat_openshift_container_platform_4.1 product and xccdf_org.ssgproject.content_profile_moderate profile
 	const profileGUIDOCPModerate = "d625badc-92a1-5438-afd7-19526c26b03c"
@@ -3285,7 +3285,6 @@ func TestScanHasProfileGUID(t *testing.T) {
 		t.Fatal(createTPErr)
 	}
 	defer f.Client.Delete(context.TODO(), tp)
-	ss := f.WorkerScanSetting(t, bindingName+"-ss")
 	scanSettingBinding := compv1alpha1.ScanSettingBinding{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      bindingName,
@@ -3319,7 +3318,7 @@ func TestScanHasProfileGUID(t *testing.T) {
 			},
 		},
 		SettingsRef: &compv1alpha1.NamedObjectReference{
-			Name:     ss.Name,
+			Name:     "default",
 			Kind:     "ScanSetting",
 			APIGroup: "compliance.openshift.io/v1alpha1",
 		},
@@ -3355,11 +3354,11 @@ func TestScanHasProfileGUID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = f.AssertScanGUIDMatches("ocp4-moderate-node-"+role, f.OperatorNamespace, profileGUIDOCPModerateNode)
+	err = f.AssertScanGUIDMatches("ocp4-moderate-node-worker", f.OperatorNamespace, profileGUIDOCPModerateNode)
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = f.AssertScanGUIDMatches("rhcos4-moderate-"+role, f.OperatorNamespace, profileGUIDRHCOSModerate)
+	err = f.AssertScanGUIDMatches("rhcos4-moderate-worker", f.OperatorNamespace, profileGUIDRHCOSModerate)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3381,7 +3380,7 @@ func TestScanHasProfileGUID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = f.AssertResultsGUIDMatches("ocp4-moderate-node-"+role, f.OperatorNamespace, profileGUIDOCPModerateNode)
+	err = f.AssertResultsGUIDMatches("ocp4-moderate-node-worker", f.OperatorNamespace, profileGUIDOCPModerateNode)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3389,7 +3388,7 @@ func TestScanHasProfileGUID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = f.AssertResultsGUIDMatches("rhcos4-moderate-"+role, f.OperatorNamespace, profileGUIDRHCOSModerate)
+	err = f.AssertResultsGUIDMatches("rhcos4-moderate-worker", f.OperatorNamespace, profileGUIDRHCOSModerate)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3538,8 +3537,9 @@ func TestPlatformAndNodeSuiteScan(t *testing.T) {
 	suiteName := "test-suite-two-scans-with-platform"
 
 	workerScanName := fmt.Sprintf("%s-workers-scan", suiteName)
-	// Scan the spare workers, not the lane nodes other tests reboot.
-	selectWorkers := f.WorkerScanSelector()
+	selectWorkers := map[string]string{
+		"node-role.kubernetes.io/worker": "",
+	}
 
 	platformScanName := fmt.Sprintf("%s-platform-scan", suiteName)
 
@@ -3747,8 +3747,6 @@ func TestRemoveProfileScan(t *testing.T) {
 	f.HoldScanLocks(t, "ocp4-cis", "ocp4-moderate", "ocp4-cis-node")
 	// Bind the new ScanSetting to a Profile
 	bindingName := framework.GetObjNameFromTest(t) + "-binding"
-	role := f.WorkerScanRole()
-	ss := f.WorkerScanSetting(t, framework.GetObjNameFromTest(t)+"-ss")
 	scanSettingBinding := compv1alpha1.ScanSettingBinding{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      bindingName,
@@ -3772,7 +3770,7 @@ func TestRemoveProfileScan(t *testing.T) {
 			},
 		},
 		SettingsRef: &compv1alpha1.NamedObjectReference{
-			Name:     ss.Name,
+			Name:     "default",
 			Kind:     "ScanSetting",
 			APIGroup: "compliance.openshift.io/v1alpha1",
 		},
@@ -3799,7 +3797,7 @@ func TestRemoveProfileScan(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := f.AssertScanExists("ocp4-cis-node-"+role, f.OperatorNamespace); err != nil {
+	if err := f.AssertScanExists("ocp4-cis-node-worker", f.OperatorNamespace); err != nil {
 		t.Fatal(err)
 	}
 
@@ -3852,7 +3850,7 @@ func TestRemoveProfileScan(t *testing.T) {
 			log.Printf("Retrying: %s\n", lastErr)
 			return false, nil
 		}
-		if lastErr := f.AssertScanDoesNotExist("ocp4-cis-node-"+role, f.OperatorNamespace); lastErr != nil {
+		if lastErr := f.AssertScanDoesNotExist("ocp4-cis-node-worker", f.OperatorNamespace); lastErr != nil {
 			log.Printf("Retrying: %s\n", lastErr)
 			return false, nil
 		}
@@ -3867,7 +3865,7 @@ func TestRemoveProfileScan(t *testing.T) {
 			}
 			return false, nil
 		}
-		log.Printf("Scan ocp4-moderate, ocp4-cis-node-master and ocp4-cis-node-%s do not exist anymore\n", role)
+		log.Print("Scan ocp4-moderate, ocp4-cis-node-master and ocp4-cis-node-worker do not exist anymore\n")
 		log.Printf("Check %s doesn't exist anymore\n", checkResult.Name)
 		return true, nil
 	})
@@ -3887,7 +3885,7 @@ func TestResultServerNodeSelectorMaster(t *testing.T) {
 	name := framework.GetObjNameFromTest(t)
 
 	// The result servers must follow the ScanSetting's master nodeSelector.
-	ss := f.WorkerScanSetting(t, name+"-master-ss", func(ss *compv1alpha1.ScanSetting) {
+	ss := f.CopyDefaultScanSetting(t, name+"-master-ss", func(ss *compv1alpha1.ScanSetting) {
 		ss.RawResultStorage.NodeSelector = map[string]string{"node-role.kubernetes.io/master": ""}
 		ss.RawResultStorage.Tolerations = []corev1.Toleration{
 			{Key: "node-role.kubernetes.io/master", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule},
@@ -3922,7 +3920,7 @@ func TestResultServerNodeSelectorMaster(t *testing.T) {
 		}
 	}()
 
-	if _, err := f.WaitForResultServerPodsWithNodeSelector(map[string]string{"node-role.kubernetes.io/master": ""}, tp.Name+"-master", tp.Name+"-"+f.WorkerScanRole()); err != nil {
+	if _, err := f.WaitForResultServerPodsWithNodeSelector(map[string]string{"node-role.kubernetes.io/master": ""}, tp.Name+"-master", tp.Name+"-worker"); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.WaitForSuiteScansStatusAnyResult(f.OperatorNamespace, b, compv1alpha1.PhaseDone, compv1alpha1.ResultNonCompliant, compv1alpha1.ResultCompliant); err != nil {
@@ -3936,12 +3934,8 @@ func TestResultServerNodeSelectorWorker(t *testing.T) {
 	name := framework.GetObjNameFromTest(t)
 
 	// The result servers must follow the ScanSetting's worker nodeSelector.
-	ss := f.WorkerScanSetting(t, name+"-worker-ss", func(ss *compv1alpha1.ScanSetting) {
-		// A worker selector, narrowed to the spare workers so the result
-		// servers stay off the lane nodes other tests reboot.
-		sel := f.WorkerScanSelector()
-		sel["node-role.kubernetes.io/worker"] = ""
-		ss.RawResultStorage.NodeSelector = sel
+	ss := f.CopyDefaultScanSetting(t, name+"-worker-ss", func(ss *compv1alpha1.ScanSetting) {
+		ss.RawResultStorage.NodeSelector = map[string]string{"node-role.kubernetes.io/worker": ""}
 	})
 	// The node selection doesn't depend on the profile: a TailoredProfile of
 	// the small rhcos4-e8 profile gives this test its own, quick scans.
@@ -3972,7 +3966,7 @@ func TestResultServerNodeSelectorWorker(t *testing.T) {
 		}
 	}()
 
-	if _, err := f.WaitForResultServerPodsWithNodeSelector(map[string]string{"node-role.kubernetes.io/worker": ""}, tp.Name+"-master", tp.Name+"-"+f.WorkerScanRole()); err != nil {
+	if _, err := f.WaitForResultServerPodsWithNodeSelector(map[string]string{"node-role.kubernetes.io/worker": ""}, tp.Name+"-master", tp.Name+"-worker"); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.WaitForSuiteScansStatusAnyResult(f.OperatorNamespace, b, compv1alpha1.PhaseDone, compv1alpha1.ResultNonCompliant, compv1alpha1.ResultCompliant); err != nil {
@@ -4335,7 +4329,6 @@ func TestKubeletConfigIsScannedAcrossReruns(t *testing.T) {
 	}
 	defer f.Client.Delete(context.TODO(), tp)
 
-	ss := f.WorkerScanSetting(t, tpName+"-ss")
 	ssb := &compv1alpha1.ScanSettingBinding{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      bindingName,
@@ -4345,7 +4338,7 @@ func TestKubeletConfigIsScannedAcrossReruns(t *testing.T) {
 			{Name: tpName, Kind: "TailoredProfile", APIGroup: "compliance.openshift.io/v1alpha1"},
 		},
 		SettingsRef: &compv1alpha1.NamedObjectReference{
-			Name: ss.Name, Kind: "ScanSetting", APIGroup: "compliance.openshift.io/v1alpha1",
+			Name: "default", Kind: "ScanSetting", APIGroup: "compliance.openshift.io/v1alpha1",
 		},
 	}
 	if err := f.Client.Create(context.TODO(), ssb, nil); err != nil {

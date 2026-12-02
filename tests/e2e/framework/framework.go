@@ -75,7 +75,7 @@ type Framework struct {
 	// scanPhase holds the named locks of HoldScanLocks (see scanphase.go).
 	scanPhase *scanPhase
 	// haveSpares is set when spare workers carry SpareRole, so the operator
-	// and WorkerScanRole stay off the lane nodes.
+	// runs on them and stays off the lane nodes (pinToSpares).
 	haveSpares bool
 	// pinOperatorToMasters places the operator Deployment on master nodes, as the
 	// CSV does, so worker reboots in destructive tests don't restart it. Only

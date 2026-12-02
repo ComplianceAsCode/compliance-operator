@@ -20,9 +20,8 @@ import (
 )
 
 // SpareRole is the node role given to the workers kept out of the lanes. The
-// operator runs on those workers (pinToSpares) and WorkerScanRole scans them
-// instead of every worker, so neither lands on a lane node that a remediation
-// test reboots.
+// operator runs on those workers (pinToSpares), so it doesn't land on a lane
+// node that a remediation test reboots.
 const SpareRole = "e2e-spare"
 
 // TestPool is one isolated MachineConfigPool "lane" that a destructive test

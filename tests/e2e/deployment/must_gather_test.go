@@ -25,8 +25,7 @@ func TestMustGatherImageWorksAsExpected(t *testing.T) {
 	scanSettingBindingName := suiteName
 
 	// must-gather only needs some scans and results: bind TailoredProfiles of
-	// the small E8 profiles, named after this test, on masters and spares.
-	ss := f.WorkerScanSetting(t, suiteName+"-ss")
+	// the small E8 profiles, named after this test.
 	tpPlatform := f.ExtendingTailoredProfile(t, suiteName+"-ocp4-e8", "ocp4-e8")
 	tpNode := f.ExtendingTailoredProfile(t, suiteName+"-rhcos4-e8", "rhcos4-e8")
 
@@ -49,7 +48,7 @@ func TestMustGatherImageWorksAsExpected(t *testing.T) {
 			},
 		},
 		SettingsRef: &compv1alpha1.NamedObjectReference{
-			Name:     ss.Name,
+			Name:     "default",
 			Kind:     "ScanSetting",
 			APIGroup: "compliance.openshift.io/v1alpha1",
 		},

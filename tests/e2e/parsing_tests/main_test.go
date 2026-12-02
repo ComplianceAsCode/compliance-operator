@@ -913,8 +913,7 @@ func TestScanDeprecatedProfile(t *testing.T) {
 			Profile:      "xccdf_org.ssgproject.content_profile_cis-1-4",
 			Content:      framework.OcpContentFile,
 			ContentImage: baselineImage,
-			// A node scan; without a selector it would cover the lane nodes.
-			NodeSelector: f.WorkerScanSelector(),
+			NodeSelector: map[string]string{"node-role.kubernetes.io/worker": ""},
 			ComplianceScanSettings: compv1alpha1.ComplianceScanSettings{
 				Debug: true,
 			},
