@@ -3414,8 +3414,29 @@ func createAndRemoveEtcSecurettyPod(namespace, name, nodeName string) *core.Pod 
 	return privCommandTuplePodOnHost(namespace, name, nodeName, "touch /hostroot/etc/securetty", []string{"rm", "-f", "/hostroot/etc/securetty"})
 }
 
+// DeletePodAndWait deletes the pod and waits until it is gone, so that its
+// PreStop handler has run. It succeeds if the pod doesn't exist.
+func (f *Framework) DeletePodAndWait(namespace, name string) error {
+	pods := f.KubeClient.CoreV1().Pods(namespace)
+	if err := pods.Delete(context.TODO(), name, metav1.DeleteOptions{}); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	err := wait.PollImmediate(cleanupRetryInterval, cleanupTimeout, func() (bool, error) {
+		_, err := pods.Get(context.TODO(), name, metav1.GetOptions{})
+		return apierrors.IsNotFound(err), nil
+	})
+	if err != nil {
+		return fmt.Errorf("pod %s/%s is still there %s after its deletion: %w", namespace, name, cleanupTimeout, err)
+	}
+	return nil
+}
+
 // privCommandTuplePodOnHost returns a pod that calls commandPre in an init container, then sleeps for an hour
-// and registers commandPost to be run in a PreStop handler.
+// and registers commandPost to be run in a PreStop handler. The container exits on the SIGTERM that follows
+// the handler, so deleting the pod doesn't take the whole termination grace period.
 func privCommandTuplePodOnHost(namespace, name, nodeName, commandPre string, commandPost []string) *core.Pod {
 	runAs := int64(0)
 	priv := true
@@ -3449,7 +3470,7 @@ func privCommandTuplePodOnHost(namespace, name, nodeName, commandPre string, com
 					Name:    name,
 					Image:   "busybox",
 					Command: []string{"/bin/sh"},
-					Args:    []string{"-c", "sleep 3600"},
+					Args:    []string{"-c", "trap 'exit 0' TERM; sleep 3600 & wait"},
 					VolumeMounts: []core.VolumeMount{
 						{
 							Name:      "hostroot",

@@ -3442,8 +3442,17 @@ func TestInconsistentResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pod, err := f.CreateAndRemoveEtcSecurettyOnNode(f.OperatorNamespace, "create-etc-securetty", workerNodes[0].Labels["kubernetes.io/hostname"])
-	if err != nil {
+	// The pod creates /etc/securetty on one worker and removes it again when
+	// it is deleted. Delete it however this test ends, and wait until it is
+	// gone: while the file is there, every other scan of the workers comes
+	// back inconsistent too.
+	const securettyPod = "create-etc-securetty"
+	defer func() {
+		if err := f.DeletePodAndWait(f.OperatorNamespace, securettyPod); err != nil {
+			t.Errorf("/etc/securetty may still be on a worker: %s", err)
+		}
+	}()
+	if _, err := f.CreateAndRemoveEtcSecurettyOnNode(f.OperatorNamespace, securettyPod, workerNodes[0].Labels["kubernetes.io/hostname"]); err != nil {
 		t.Fatal(err)
 	}
 
@@ -3457,10 +3466,6 @@ func TestInconsistentResult(t *testing.T) {
 	err = f.WaitForSuiteScansStatus(f.OperatorNamespace, suiteName, compv1alpha1.PhaseDone, compv1alpha1.ResultInconsistent)
 	if err != nil {
 		t.Fatalf("got an unexpected status: %s", err)
-	}
-
-	if err := f.KubeClient.CoreV1().Pods(f.OperatorNamespace).Delete(context.TODO(), pod.Name, metav1.DeleteOptions{}); err != nil {
-		t.Fatal(err)
 	}
 
 	// The check for the no-direct-root-logins rule should be inconsistent
