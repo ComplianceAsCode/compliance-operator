@@ -3240,3 +3240,221 @@ func TestScanHasProfileGUID(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRemoveProfileScan(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+	f.HoldScanLocks(t, "ocp4-cis", "ocp4-moderate", "ocp4-cis-node")
+	// Bind the new ScanSetting to a Profile
+	bindingName := framework.GetObjNameFromTest(t) + "-binding"
+	role := f.WorkerScanRole()
+	ss := f.WorkerScanSetting(t, framework.GetObjNameFromTest(t)+"-ss")
+	scanSettingBinding := compv1alpha1.ScanSettingBinding{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      bindingName,
+			Namespace: f.OperatorNamespace,
+		},
+		Profiles: []compv1alpha1.NamedObjectReference{
+			{
+				Name:     "ocp4-cis",
+				Kind:     "Profile",
+				APIGroup: "compliance.openshift.io/v1alpha1",
+			},
+			{
+				Name:     "ocp4-moderate",
+				Kind:     "Profile",
+				APIGroup: "compliance.openshift.io/v1alpha1",
+			},
+			{
+				Name:     "ocp4-cis-node",
+				Kind:     "Profile",
+				APIGroup: "compliance.openshift.io/v1alpha1",
+			},
+		},
+		SettingsRef: &compv1alpha1.NamedObjectReference{
+			Name:     ss.Name,
+			Kind:     "ScanSetting",
+			APIGroup: "compliance.openshift.io/v1alpha1",
+		},
+	}
+	if err := f.Client.Create(context.TODO(), &scanSettingBinding, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), &scanSettingBinding)
+
+	if err := f.WaitForSuiteScansStatus(f.OperatorNamespace, bindingName, compv1alpha1.PhaseDone, compv1alpha1.ResultNonCompliant); err != nil {
+		t.Fatal(err)
+	}
+
+	// AssertScanExists check if the scan exists for both profiles
+	if err := f.AssertScanExists("ocp4-cis", f.OperatorNamespace); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.AssertScanExists("ocp4-moderate", f.OperatorNamespace); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.AssertScanExists("ocp4-cis-node-master", f.OperatorNamespace); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.AssertScanExists("ocp4-cis-node-"+role, f.OperatorNamespace); err != nil {
+		t.Fatal(err)
+	}
+
+	scanName := "ocp4-moderate"
+	checkResult := compv1alpha1.ComplianceCheckResult{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      fmt.Sprintf("%s-audit-profile-set", scanName),
+			Namespace: f.OperatorNamespace,
+		},
+		ID: "xccdf_org.ssgproject.content_rule_audit_profile_set",
+	}
+	// This rule passes only when the cluster's audit profile is
+	// WriteRequestBodies or stricter. In the serial suite it passed because
+	// TestVariableTemplate had set that profile and never restored it, so
+	// check that the scan produced the result, whatever its status.
+	got := &compv1alpha1.ComplianceCheckResult{}
+	if err := f.Client.Get(context.TODO(), types.NamespacedName{Name: checkResult.Name, Namespace: checkResult.Namespace}, got); err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != checkResult.ID {
+		t.Fatalf("expected ID %s got ID %s", checkResult.ID, got.ID)
+	}
+	if got.Labels[compv1alpha1.SuiteLabel] != bindingName {
+		t.Fatalf("expected suite label %s, got %s", bindingName, got.Labels[compv1alpha1.SuiteLabel])
+	}
+
+	// Remove the `ocp4-moderate` and `ocp4-cis-node` profile from the `ScanSettingBinding`
+	scanSettingBindingUpdate := &compv1alpha1.ScanSettingBinding{}
+	if err := f.Client.Get(context.TODO(), types.NamespacedName{Namespace: f.OperatorNamespace, Name: bindingName}, scanSettingBindingUpdate); err != nil {
+		t.Fatalf("failed to get ScanSettingBinding %s", bindingName)
+	}
+
+	scanSettingBindingUpdate.Profiles = []compv1alpha1.NamedObjectReference{
+		{
+			Name:     "ocp4-cis",
+			Kind:     "Profile",
+			APIGroup: "compliance.openshift.io/v1alpha1",
+		},
+	}
+	if err := f.Client.Update(context.TODO(), scanSettingBindingUpdate); err != nil {
+		t.Fatal(err)
+	}
+	var lastErr error
+	timeouterr := wait.Poll(framework.RetryInterval, framework.Timeout, func() (bool, error) {
+		if lastErr := f.AssertScanDoesNotExist("ocp4-moderate", f.OperatorNamespace); lastErr != nil {
+			log.Printf("Retrying: %s\n", lastErr)
+			return false, nil
+		}
+		if lastErr := f.AssertScanDoesNotExist("ocp4-cis-node-master", f.OperatorNamespace); lastErr != nil {
+			log.Printf("Retrying: %s\n", lastErr)
+			return false, nil
+		}
+		if lastErr := f.AssertScanDoesNotExist("ocp4-cis-node-"+role, f.OperatorNamespace); lastErr != nil {
+			log.Printf("Retrying: %s\n", lastErr)
+			return false, nil
+		}
+		if lastErr := f.AssertScanDoesNotContainCheck(scanName, checkResult.Name, f.OperatorNamespace); lastErr != nil {
+			log.Printf("Retrying: %s\n", lastErr)
+			// print more info about the found check
+			ccr := &compv1alpha1.ComplianceCheckResult{}
+			if err := f.Client.Get(context.TODO(), types.NamespacedName{Namespace: f.OperatorNamespace, Name: checkResult.Name}, ccr); err != nil {
+				log.Printf("failed to get check %s: %s\n", checkResult.Name, err)
+			} else {
+				log.Printf("Object: %v\n", ccr)
+			}
+			return false, nil
+		}
+		log.Printf("Scan ocp4-moderate, ocp4-cis-node-master and ocp4-cis-node-%s do not exist anymore\n", role)
+		log.Printf("Check %s doesn't exist anymore\n", checkResult.Name)
+		return true, nil
+	})
+
+	if lastErr != nil {
+		t.Fatalf("failed to remove profile from ScanSettingBinding: %s", lastErr)
+	}
+
+	if timeouterr != nil {
+		t.Fatalf("timed out waiting for scan and check to be removed: %s", timeouterr)
+	}
+}
+
+// TestHighProfileManualRulesHaveInstructions verifies that all MANUAL rules in high profiles have instructions.
+// This test is serial because high profile scans are resource-intensive and long-running.
+func TestHighProfileManualRulesHaveInstructions(t *testing.T) {
+	f := framework.Global
+	// The binding names each scan after its profile, so the profiles are
+	// also the locks.
+	highProfiles := []string{"ocp4-high", "ocp4-high-node", "rhcos4-high"}
+	f.HoldScanLocks(t, highProfiles...)
+
+	suiteName := framework.GetObjNameFromTest(t)
+	profiles := make([]compv1alpha1.NamedObjectReference, 0, len(highProfiles))
+	for _, name := range highProfiles {
+		profiles = append(profiles, compv1alpha1.NamedObjectReference{
+			APIGroup: "compliance.openshift.io/v1alpha1",
+			Kind:     "Profile",
+			Name:     name,
+		})
+	}
+	scanSettingBinding := compv1alpha1.ScanSettingBinding{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      suiteName,
+			Namespace: f.OperatorNamespace,
+		},
+		Profiles: profiles,
+		SettingsRef: &compv1alpha1.NamedObjectReference{
+			APIGroup: "compliance.openshift.io/v1alpha1",
+			Kind:     "ScanSetting",
+			Name:     "default",
+		},
+	}
+
+	// Create the ScanSettingBinding
+	if err := f.Client.Create(context.TODO(), &scanSettingBinding, nil); err != nil {
+		t.Fatalf("Failed to create ScanSettingBinding: %s", err)
+	}
+	defer f.Client.Delete(context.TODO(), &scanSettingBinding)
+
+	// Wait for the suite to complete
+	if err := f.WaitForSuiteScansStatusAnyResult(f.OperatorNamespace, suiteName, compv1alpha1.PhaseDone, compv1alpha1.ResultCompliant, compv1alpha1.ResultNonCompliant, compv1alpha1.ResultInconsistent); err != nil {
+		t.Fatalf("Failed waiting for suite to complete: %s", err)
+	}
+
+	// Get all MANUAL ComplianceCheckResults for this suite
+	checkResults := &compv1alpha1.ComplianceCheckResultList{}
+	if err := f.Client.List(context.TODO(), checkResults,
+		client.InNamespace(f.OperatorNamespace),
+		client.MatchingLabels{
+			compv1alpha1.ComplianceCheckResultStatusLabel: string(compv1alpha1.CheckResultManual),
+			compv1alpha1.SuiteLabel:                       suiteName,
+		},
+	); err != nil {
+		t.Fatalf("Failed to list ComplianceCheckResults: %s", err)
+	}
+
+	if len(checkResults.Items) == 0 {
+		t.Fatalf("No MANUAL check results found for suite %s", suiteName)
+	}
+
+	t.Logf("Found %d MANUAL check results to verify", len(checkResults.Items))
+
+	// Check that all MANUAL rules have instructions
+	var rulesWithoutInstructions []string
+	for _, checkResult := range checkResults.Items {
+		if checkResult.Instructions == "" {
+			rulesWithoutInstructions = append(rulesWithoutInstructions, checkResult.Name)
+			t.Logf("MANUAL rule '%s' does not have instructions", checkResult.Name)
+		} else {
+			t.Logf("MANUAL rule '%s' has instructions", checkResult.Name)
+		}
+	}
+
+	if len(rulesWithoutInstructions) > 0 {
+		t.Fatalf("Found %d MANUAL rules without instructions: %v", len(rulesWithoutInstructions), rulesWithoutInstructions)
+	}
+
+	t.Logf("All %d MANUAL rules in high profiles have instructions", len(checkResults.Items))
+}
