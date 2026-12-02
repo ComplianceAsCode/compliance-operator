@@ -1942,6 +1942,9 @@ func TestScheduledSuitePlatformNoStorage(t *testing.T) {
 func TestTimeoutDisabledWithZeroValue(t *testing.T) {
 	t.Parallel()
 	f := framework.Global
+	// Binds ocp4-moderate by name, as TestScanHasProfileGUID and
+	// TestRemoveProfileScan do while they run in parallel.
+	f.HoldScanLocks(t, "ocp4-moderate")
 
 	// Create a new ScanSetting with timeout set to 0s (disabled)
 	scanSettingName := framework.GetObjNameFromTest(t) + "-scansetting"
@@ -2160,6 +2163,9 @@ func TestScanSettingBinding(t *testing.T) {
 func TestScanSettingBindingUsesDefaultScanSetting(t *testing.T) {
 	t.Parallel()
 	f := framework.Global
+	// Binds ocp4-cis by name, as TestScanHasProfileGUID and
+	// TestRemoveProfileScan do while they run in parallel.
+	f.HoldScanLocks(t, "ocp4-cis")
 	objName := framework.GetObjNameFromTest(t)
 	scanSettingBindingName := objName + "-binding"
 	scanSettingBinding := compv1alpha1.ScanSettingBinding{
@@ -2536,7 +2542,6 @@ func TestScanWithInvalidContentFails(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-
 
 func TestSingleScanSucceeds(t *testing.T) {
 	t.Parallel()
@@ -3063,3 +3068,175 @@ func TestScanWithoutBundlePassesDeprecationCheck(t *testing.T) {
 	t.Logf("Scan completed with result: %s", testScan.Status.Result)
 }
 
+func TestScanHasProfileGUID(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+	f.HoldScanLocks(t, "ocp4-cis", "ocp4-moderate", "ocp4-moderate-node", "rhcos4-moderate")
+	bindingName := framework.GetObjNameFromTest(t)
+	role := f.WorkerScanRole()
+	tpName := "test-scan-have-profile-guid-tp"
+	// This is the profileGUID for the redhat_openshift_container_platform_4.1 product and xccdf_org.ssgproject.content_profile_moderate profile
+	const profileGUIDOCPModerate = "d625badc-92a1-5438-afd7-19526c26b03c"
+	const profileGUIDOCPModerateNode = "ef297cbd-f5a0-5c0c-baab-edeebb761e27"
+	const profileGUIDTP = "04a11c78-7c77-545e-8341-f1b7b743bcb8"
+	const profileGUIDRHCOSModerate = "eceb9af0-17d4-5c59-9b17-07cfd22a3ba1"
+	const profileGUIDOCPCIS = "a230315d-3e4a-5b58-b00f-f96f1553e036"
+
+	err := f.AssertProfileGUIDMatches("ocp4-moderate", f.OperatorNamespace, profileGUIDOCPModerate)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = f.AssertProfileGUIDMatches("ocp4-moderate-node", f.OperatorNamespace, profileGUIDOCPModerateNode)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = f.AssertProfileGUIDMatches("rhcos4-moderate", f.OperatorNamespace, profileGUIDRHCOSModerate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.AssertProfileGUIDMatches("ocp4-cis", f.OperatorNamespace, profileGUIDOCPCIS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// check the GUID is present for all the profiles
+	err = f.AssertAllProfilesHaveGUID(f.OperatorNamespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tp := &compv1alpha1.TailoredProfile{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      tpName,
+			Namespace: f.OperatorNamespace,
+		},
+		Spec: compv1alpha1.TailoredProfileSpec{
+			Title:       "TestScanHaveProfileGUID",
+			Description: "TestScanHaveProfileGUID",
+			Extends:     "ocp4-moderate",
+		},
+	}
+
+	createTPErr := f.Client.Create(context.TODO(), tp, nil)
+	if createTPErr != nil {
+		t.Fatal(createTPErr)
+	}
+	defer f.Client.Delete(context.TODO(), tp)
+	ss := f.WorkerScanSetting(t, bindingName+"-ss")
+	scanSettingBinding := compv1alpha1.ScanSettingBinding{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      bindingName,
+			Namespace: f.OperatorNamespace,
+		},
+		Profiles: []compv1alpha1.NamedObjectReference{
+			{
+				Name:     "ocp4-cis",
+				Kind:     "Profile",
+				APIGroup: "compliance.openshift.io/v1alpha1",
+			},
+			{
+				Name:     tpName,
+				Kind:     "TailoredProfile",
+				APIGroup: "compliance.openshift.io/v1alpha1",
+			},
+			{
+				Name:     "ocp4-moderate",
+				Kind:     "Profile",
+				APIGroup: "compliance.openshift.io/v1alpha1",
+			},
+			{
+				Name:     "ocp4-moderate-node",
+				Kind:     "Profile",
+				APIGroup: "compliance.openshift.io/v1alpha1",
+			},
+			{
+				Name:     "rhcos4-moderate",
+				Kind:     "Profile",
+				APIGroup: "compliance.openshift.io/v1alpha1",
+			},
+		},
+		SettingsRef: &compv1alpha1.NamedObjectReference{
+			Name:     ss.Name,
+			Kind:     "ScanSetting",
+			APIGroup: "compliance.openshift.io/v1alpha1",
+		},
+	}
+	// use Context's create helper to create the object and add a cleanup function for the new object
+	err = f.Client.Create(context.TODO(), &scanSettingBinding, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Cleanup: Delete ScanSettingBinding first, then wait for ComplianceSuite to be cascade-deleted
+	// This ensures proper cleanup before the next test runs
+	defer func() {
+		// Delete the binding first - this will cascade delete the ComplianceSuite
+		if err := f.Client.Delete(context.TODO(), &scanSettingBinding); err != nil {
+			t.Logf("Failed to delete ScanSettingBinding: %v", err)
+			return
+		}
+		// Now wait for the suite to be deleted (it's owned by the binding)
+		if err := f.WaitForComplianceSuiteDeletion(bindingName, f.OperatorNamespace); err != nil {
+			t.Logf("ComplianceSuite cleanup warning: %v", err)
+		}
+	}()
+	if err := f.WaitForSuiteScansStatus(f.OperatorNamespace, bindingName, compv1alpha1.PhaseDone, compv1alpha1.ResultNonCompliant); err != nil {
+		t.Fatal(err)
+	}
+
+	// check if the profileGUID is correct in the scan's label
+	err = f.AssertScanGUIDMatches("ocp4-moderate", f.OperatorNamespace, profileGUIDOCPModerate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.AssertScanGUIDMatches("ocp4-moderate-node-master", f.OperatorNamespace, profileGUIDOCPModerateNode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.AssertScanGUIDMatches("ocp4-moderate-node-"+role, f.OperatorNamespace, profileGUIDOCPModerateNode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.AssertScanGUIDMatches("rhcos4-moderate-"+role, f.OperatorNamespace, profileGUIDRHCOSModerate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.AssertScanGUIDMatches("rhcos4-moderate-master", f.OperatorNamespace, profileGUIDRHCOSModerate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.AssertScanGUIDMatches("ocp4-cis", f.OperatorNamespace, profileGUIDOCPCIS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// check if the profileGUID is correct in the tailored profile's label
+	err = f.AssertScanGUIDMatches(tpName, f.OperatorNamespace, profileGUIDTP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Check if the profileGUID is correct in the ccr's label
+	err = f.AssertResultsGUIDMatches("ocp4-moderate", f.OperatorNamespace, profileGUIDOCPModerate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.AssertResultsGUIDMatches("ocp4-moderate-node-"+role, f.OperatorNamespace, profileGUIDOCPModerateNode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.AssertResultsGUIDMatches("ocp4-moderate-node-master", f.OperatorNamespace, profileGUIDOCPModerateNode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.AssertResultsGUIDMatches("rhcos4-moderate-"+role, f.OperatorNamespace, profileGUIDRHCOSModerate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.AssertResultsGUIDMatches("rhcos4-moderate-master", f.OperatorNamespace, profileGUIDRHCOSModerate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.AssertResultsGUIDMatches("ocp4-cis", f.OperatorNamespace, profileGUIDOCPCIS)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
