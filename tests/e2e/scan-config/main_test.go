@@ -2025,6 +2025,10 @@ func TestTimeoutDisabledWithZeroValue(t *testing.T) {
 func TestScanSettingBinding(t *testing.T) {
 	t.Parallel()
 	f := framework.Global
+	// Binds rhcos4-e8 and rhcos4-moderate by name (the Profiles looked up
+	// below), and TestScanHasProfileGUID binds rhcos4-moderate while it runs
+	// in parallel.
+	f.HoldScanLocks(t, "rhcos4-e8", "rhcos4-moderate")
 	objName := framework.GetObjNameFromTest(t)
 	const defaultCpuLimit = "100m"
 	const testMemoryLimit = "432Mi"
