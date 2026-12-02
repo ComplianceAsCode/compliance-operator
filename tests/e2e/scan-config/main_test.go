@@ -1882,9 +1882,6 @@ func TestSuiteWithInvalidScheduleShowsError(t *testing.T) {
 func TestScheduledSuitePlatformNoStorage(t *testing.T) {
 	t.Parallel()
 	f := framework.Global
-	// The scan expects the cluster OAuth to have no htpasswd identity
-	// provider, which TestPlatformAndNodeSuiteScan adds for a while.
-	f.HoldScanLocks(t, "cluster-oauth")
 	suiteName := "test-scheduled-suite-platform-no-storage"
 	platformScanName := fmt.Sprintf("%s-platform-scan", suiteName)
 
@@ -1925,8 +1922,12 @@ func TestScheduledSuitePlatformNoStorage(t *testing.T) {
 	}
 	defer f.Client.Delete(context.TODO(), testSuite)
 
-	// Ensure that all the scans in the suite have finished and are marked as Done
-	err = f.WaitForSuiteScansStatus(f.OperatorNamespace, suiteName, compv1alpha1.PhaseDone, compv1alpha1.ResultCompliant)
+	// Ensure that all the scans in the suite have finished and are marked as
+	// Done. The rule is compliant unless the cluster OAuth has an htpasswd
+	// identity provider, which TestPlatformAndNodeSuiteScan adds for a while.
+	// This test is about the storage, so it takes either result instead of
+	// waiting for that test to finish.
+	err = f.WaitForSuiteScansStatusAnyResult(f.OperatorNamespace, suiteName, compv1alpha1.PhaseDone, compv1alpha1.ResultCompliant, compv1alpha1.ResultNonCompliant)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1947,9 +1948,6 @@ func TestScheduledSuitePlatformNoStorage(t *testing.T) {
 func TestTimeoutDisabledWithZeroValue(t *testing.T) {
 	t.Parallel()
 	f := framework.Global
-	// Binds ocp4-moderate by name, as TestScanHasProfileGUID and
-	// TestRemoveProfileScan do while they run in parallel.
-	f.HoldScanLocks(t, "ocp4-moderate")
 
 	// Create a new ScanSetting with timeout set to 0s (disabled)
 	scanSettingName := framework.GetObjNameFromTest(t) + "-scansetting"
@@ -1971,7 +1969,12 @@ func TestTimeoutDisabledWithZeroValue(t *testing.T) {
 	}
 	defer f.Client.Delete(context.TODO(), &scanSetting)
 
-	// Bind the ScanSetting to a Profile
+	// The timeout doesn't depend on the profile: a TailoredProfile of
+	// ocp4-moderate gives this test a scan of its own, so it needs no scan
+	// lock while other tests bind ocp4-moderate by name.
+	tp := f.ExtendingTailoredProfile(t, framework.GetObjNameFromTest(t), "ocp4-moderate")
+
+	// Bind the ScanSetting to it
 	bindingName := framework.GetObjNameFromTest(t) + "-binding"
 	scanSettingBinding := compv1alpha1.ScanSettingBinding{
 		ObjectMeta: metav1.ObjectMeta{
@@ -1980,8 +1983,8 @@ func TestTimeoutDisabledWithZeroValue(t *testing.T) {
 		},
 		Profiles: []compv1alpha1.NamedObjectReference{
 			{
-				Name:     "ocp4-moderate",
-				Kind:     "Profile",
+				Name:     tp.Name,
+				Kind:     "TailoredProfile",
 				APIGroup: "compliance.openshift.io/v1alpha1",
 			},
 		},
@@ -2172,10 +2175,11 @@ func TestScanSettingBinding(t *testing.T) {
 func TestScanSettingBindingUsesDefaultScanSetting(t *testing.T) {
 	t.Parallel()
 	f := framework.Global
-	// Binds ocp4-cis by name, as TestScanHasProfileGUID and
-	// TestRemoveProfileScan do while they run in parallel.
-	f.HoldScanLocks(t, "ocp4-cis")
 	objName := framework.GetObjNameFromTest(t)
+	// The default ScanSetting doesn't depend on the profile: a TailoredProfile
+	// of ocp4-cis gives this test a scan of its own, so it needs no scan lock
+	// while other tests bind ocp4-cis by name.
+	tp := f.ExtendingTailoredProfile(t, objName, "ocp4-cis")
 	scanSettingBindingName := objName + "-binding"
 	scanSettingBinding := compv1alpha1.ScanSettingBinding{
 		ObjectMeta: metav1.ObjectMeta{
@@ -2184,8 +2188,8 @@ func TestScanSettingBindingUsesDefaultScanSetting(t *testing.T) {
 		},
 		Profiles: []compv1alpha1.NamedObjectReference{
 			{
-				Name:     "ocp4-cis",
-				Kind:     "Profile",
+				Name:     tp.Name,
+				Kind:     "TailoredProfile",
 				APIGroup: "compliance.openshift.io/v1alpha1",
 			},
 		},
