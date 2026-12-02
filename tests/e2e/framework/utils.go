@@ -494,17 +494,24 @@ var ErrAlertManagerRBACUnavailable = errors.New("AlertManager RBAC unavailable")
 var alertManagerRoleNames = []string{"monitoring-alertmanager-view", "monitoring-alertmanager-edit"}
 
 // SetupRBACForMetricsTest creates a SA and binds cluster-monitoring-view plus an AlertManager Role in openshift-monitoring (view or edit).
-// No custom ClusterRole/Role is created.
+// No custom ClusterRole/Role is created. If a step after creating the SA fails, it removes what it created,
+// so callers defer CleanUpRBACForMetricsTest only once it succeeds.
 func (f *Framework) SetupRBACForMetricsTest() error {
 	_, err := runOCandGetOutput([]string{
 		"create", "sa", PrometheusTestSA, "-n", f.OperatorNamespace})
 	if err != nil {
 		return fmt.Errorf("Failed to create service account: %v", err)
 	}
+	undo := func() {
+		if cleanupErr := f.CleanUpRBACForMetricsTest(); cleanupErr != nil {
+			log.Printf("failed to clean up the metrics test RBAC after a failed setup: %v", cleanupErr)
+		}
+	}
 
 	_, err = runOCandGetOutput([]string{
 		"adm", "policy", "add-cluster-role-to-user", "cluster-monitoring-view", "-z", PrometheusTestSA, "-n", f.OperatorNamespace})
 	if err != nil {
+		undo()
 		return fmt.Errorf("Failed to add cluster-monitoring-view role: %v", err)
 	}
 
@@ -528,6 +535,7 @@ func (f *Framework) SetupRBACForMetricsTest() error {
 	if strings.TrimSpace(lastOut) != "" {
 		errMsg += "; oc output: " + strings.TrimSpace(lastOut)
 	}
+	undo()
 	return fmt.Errorf("%w (%s)", ErrAlertManagerRBACUnavailable, errMsg)
 }
 
