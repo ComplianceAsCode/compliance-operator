@@ -21,6 +21,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	compv1alpha1 "github.com/ComplianceAsCode/compliance-operator/pkg/apis/compliance/v1alpha1"
@@ -3677,20 +3678,17 @@ func TestPlatformAndNodeSuiteScan(t *testing.T) {
 	}
 
 	defer func() {
-		fetchedOauth := &configv1.OAuth{}
-		err := f.Client.Get(context.TODO(), types.NamespacedName{Name: "cluster"}, fetchedOauth)
+		// Put back the spec the cluster had before this test changed it.
+		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			oauth := &configv1.OAuth{}
+			if err := f.Client.Get(context.TODO(), types.NamespacedName{Name: "cluster"}, oauth); err != nil {
+				return err
+			}
+			oauth.Spec = *fetchedOauth.Spec.DeepCopy()
+			return f.Client.Update(context.TODO(), oauth)
+		})
 		if err != nil {
-			log.Printf("error restoring idp: %v\n", err)
-		} else {
-			oauth := fetchedOauth.DeepCopy()
-			// Make sure it's cleared out
-			oauth.Spec = configv1.OAuthSpec{
-				IdentityProviders: nil,
-			}
-			err = f.Client.Update(context.TODO(), oauth)
-			if err != nil {
-				log.Printf("error restoring idp: %v\n", err)
-			}
+			t.Errorf("failed to restore the cluster OAuth spec: %s", err)
 		}
 	}()
 
@@ -3807,21 +3805,19 @@ func TestRemoveProfileScan(t *testing.T) {
 			Name:      fmt.Sprintf("%s-audit-profile-set", scanName),
 			Namespace: f.OperatorNamespace,
 		},
-		ID: "xccdf_org.ssgproject.content_rule_audit_profile_set",
+		ID:       "xccdf_org.ssgproject.content_rule_audit_profile_set",
+		Severity: compv1alpha1.CheckResultSeverityMedium,
 	}
-	// This rule passes only when the cluster's audit profile is
-	// WriteRequestBodies or stricter. In the serial suite it passed because
-	// TestVariableTemplate had set that profile and never restored it, so
-	// check that the scan produced the result, whatever its status.
+	// The rule passes only when the cluster's audit profile is
+	// WriteRequestBodies or stricter, which is not this test's business:
+	// expect the status the scan gave the result, whatever it is.
 	got := &compv1alpha1.ComplianceCheckResult{}
 	if err := f.Client.Get(context.TODO(), types.NamespacedName{Name: checkResult.Name, Namespace: checkResult.Namespace}, got); err != nil {
 		t.Fatal(err)
 	}
-	if got.ID != checkResult.ID {
-		t.Fatalf("expected ID %s got ID %s", checkResult.ID, got.ID)
-	}
-	if got.Labels[compv1alpha1.SuiteLabel] != bindingName {
-		t.Fatalf("expected suite label %s, got %s", bindingName, got.Labels[compv1alpha1.SuiteLabel])
+	checkResult.Status = got.Status
+	if err := f.AssertHasCheck(bindingName, scanName, checkResult); err != nil {
+		t.Fatal(err)
 	}
 
 	// Remove the `ocp4-moderate` and `ocp4-cis-node` profile from the `ScanSettingBinding`
