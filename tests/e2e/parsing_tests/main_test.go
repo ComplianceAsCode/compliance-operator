@@ -925,9 +925,8 @@ func TestScanDeprecatedProfile(t *testing.T) {
 	}
 	defer f.Client.Delete(context.TODO(), testScan)
 
-	// TestScanTailoredProfileExtendsDeprecated can run alongside this test with
-	// a ProfileBundle of the same content, and the operator names the
-	// deprecated Profile of whichever of these bundles it finds first.
+	// The warning names the deprecated Profile, whose name starts with its
+	// ProfileBundle's: match the end of it.
 	if err = f.WaitForProfileDeprecatedWarning(t, scanName, "-cis-1-4"); err != nil {
 		t.Fatal(err)
 	}

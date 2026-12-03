@@ -43,11 +43,21 @@ const scanReleaseTimeout = 5 * time.Minute
 // name: a shipped profile the test binds by name in a ScanSettingBinding, or a
 // shared resource such as "cluster-oauth". Tests that hold the same lock don't
 // overlap, and a lock is released once no scan named after it is left, which
-// for a name that isn't a profile is right away. In a parallel test, call it
-// right after t.Parallel(). A test that doesn't call t.Parallel() runs alone,
-// before any parallel test of its suite starts, so it never waits for a lock;
-// when it ends it still waits for the scans named after its locks to be gone,
-// so the next test that binds the same profile doesn't adopt them.
+// for a name that isn't a profile is right away. A test holds the lock of
+// every shipped profile it binds by name, also when no other test of its
+// suite binds that profile yet.
+//
+// In a parallel test, call it right after t.Parallel(), never before: the
+// test would hold the locks while it is paused, and a test that isn't
+// parallel and needs one of them would wait forever. A test that doesn't call
+// t.Parallel() runs alone, before any parallel test of its suite starts, so
+// it never waits for a lock; when it ends it still waits for the scans named
+// after its locks to be gone, so the next test that binds the same profile
+// doesn't adopt them.
+//
+// A test that waits for a lock keeps its go test -parallel slot. A test that
+// doesn't need the profile itself should bind an ExtendingTailoredProfile of
+// it instead, which needs no lock.
 func (f *Framework) HoldScanLocks(t *testing.T, locks ...string) {
 	t.Helper()
 	p := f.scanPhase

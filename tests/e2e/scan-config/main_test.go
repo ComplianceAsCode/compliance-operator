@@ -3403,6 +3403,8 @@ func TestScanHasProfileGUID(t *testing.T) {
 	}
 }
 
+// TestInconsistentResult is not parallel: the file it creates on one worker
+// makes every other scan of the workers inconsistent too.
 func TestInconsistentResult(t *testing.T) {
 	f := framework.Global
 	suiteName := framework.GetObjNameFromTest(t)
@@ -4048,6 +4050,10 @@ func TestHighProfileManualRulesHaveInstructions(t *testing.T) {
 	t.Logf("All %d MANUAL rules in high profiles have instructions", len(checkResults.Items))
 }
 
+// TestOpenSCAPRuleMetadataPropagation is not parallel: the aggregator finds a
+// Rule's custom labels and annotations by rule ID in every ProfileBundle
+// (ROX-39204), so it can take them from another test's bundle with the same
+// content while that bundle exists.
 func TestOpenSCAPRuleMetadataPropagation(t *testing.T) {
 	f := framework.Global
 

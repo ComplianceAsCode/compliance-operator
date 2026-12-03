@@ -121,6 +121,10 @@ func TestErrorMetricsPrometheusRule(t *testing.T) {
 //
 // A NON-COMPLIANT suite is used on purpose: an absent series parses as 0, so a
 // COMPLIANT suite (also 0) could not be distinguished from a missing one.
+//
+// The test is not parallel: it restarts the operator, and it sets up the
+// metrics RBAC with the same ServiceAccount as
+// TestPrometheusRuleComplianceAlert and TestServiceMonitoringMetricsTarget.
 func TestComplianceStateMetricSurvivesOperatorRestart(t *testing.T) {
 	f := framework.Global
 	suiteName := framework.GetObjNameFromTest(t)
@@ -214,6 +218,9 @@ func assertComplianceStateMetricEventually(f *framework.Framework, metric string
 	return nil
 }
 
+// TestPrometheusRuleComplianceAlert is not parallel: it sets up the metrics
+// RBAC with the same ServiceAccount as TestServiceMonitoringMetricsTarget,
+// which runs with the parallel tests.
 func TestPrometheusRuleComplianceAlert(t *testing.T) {
 	f := framework.Global
 	f.HoldScanLocks(t, "ocp4-pci-dss")

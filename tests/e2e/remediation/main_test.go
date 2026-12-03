@@ -466,7 +466,3 @@ func TestVariableTemplate(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-
-// remediationSuffix matches the "-<number>" the operator appends when a single
-// rule's fix produces more than one object. It mirrors remediationSuffixRegex
-// in pkg/controller/complianceremediation.
