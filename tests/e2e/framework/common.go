@@ -1605,7 +1605,11 @@ func (f *Framework) waitForSuiteScansStatusMulti(namespace, name string, targetS
 					log.Printf("Waiting for scan %s to appear in suite: %s", scanStatus.Name, name)
 					return false, nil
 				}
-				return false, fmt.Errorf("failed to get scan %s: %s", scanStatus.Name, err)
+				// The API server can drop a request, for example while
+				// kube-apiserver rolls out: retry, as for the suite above.
+				lastErr = fmt.Errorf("failed to get scan %s: %w", scanStatus.Name, err)
+				log.Printf("retrying. Got error: %v\n", lastErr)
+				return false, nil
 			}
 			if _, exists := scan.Annotations[compv1alpha1.ComplianceScanRescanAnnotation]; !exists {
 				// Move along, the rescan annotation has been
@@ -3148,12 +3152,9 @@ func (f *Framework) WaitForMachinePoolUpdate(name string, action machineConfigAc
 	return nil
 }
 
-// waitForNodesToBeReady waits until all the nodes in the cluster have
-// reached the expected machineConfig.
 // WaitForNodesToBeReadyInPool waits until every node in MachineConfigPool pool
-// runs its desired config. Unlike WaitForNodesToBeReady it ignores nodes in other
-// pools, so a destructive test running in one lane doesn't block on another
-// lane's reboot.
+// runs its desired config. It ignores nodes in other pools, so a destructive
+// test running in one lane doesn't block on another lane's reboot.
 func (f *Framework) WaitForNodesToBeReadyInPool(pool string) error {
 	selector := dynclient.MatchingLabels{fmt.Sprintf("node-role.kubernetes.io/%s", pool): ""}
 	err := wait.PollImmediate(machineOperationRetryInterval, machineOperationTimeout, func() (bool, error) {
@@ -3178,36 +3179,6 @@ func (f *Framework) WaitForNodesToBeReadyInPool(pool string) error {
 	})
 	if err != nil {
 		return fmt.Errorf("failed waiting for nodes in pool %s to be ready: %s", pool, err)
-	}
-	return nil
-}
-
-func (f *Framework) WaitForNodesToBeReady() error {
-	err := wait.PollImmediate(machineOperationRetryInterval, machineOperationTimeout, func() (bool, error) {
-		var nodes core.NodeList
-
-		f.Client.List(context.TODO(), &nodes, &dynclient.ListOptions{})
-		for _, node := range nodes.Items {
-			log.Printf("node %s has config %s, desired config %s state %s\n",
-				node.Name,
-				node.Annotations["machineconfiguration.openshift.io/currentConfig"],
-				node.Annotations["machineconfiguration.openshift.io/desiredConfig"],
-				node.Annotations["machineconfiguration.openshift.io/state"])
-
-			if (node.Annotations["machineconfiguration.openshift.io/currentConfig"] != node.Annotations["machineconfiguration.openshift.io/desiredConfig"]) ||
-				(node.Annotations["machineconfiguration.openshift.io/state"] != "Done") {
-				log.Printf("node %s still updating", node.Name)
-				return false, nil
-			}
-			log.Printf("node %s was updated", node.Name)
-		}
-
-		log.Printf("all machines updated")
-		return true, nil
-	})
-
-	if err != nil {
-		return fmt.Errorf("failed waiting for nodes to be ready: %s", err)
 	}
 	return nil
 }
@@ -3414,8 +3385,29 @@ func createAndRemoveEtcSecurettyPod(namespace, name, nodeName string) *core.Pod 
 	return privCommandTuplePodOnHost(namespace, name, nodeName, "touch /hostroot/etc/securetty", []string{"rm", "-f", "/hostroot/etc/securetty"})
 }
 
+// DeletePodAndWait deletes the pod and waits until it is gone, so that its
+// PreStop handler has run. It succeeds if the pod doesn't exist.
+func (f *Framework) DeletePodAndWait(namespace, name string) error {
+	pods := f.KubeClient.CoreV1().Pods(namespace)
+	if err := pods.Delete(context.TODO(), name, metav1.DeleteOptions{}); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	err := wait.PollImmediate(cleanupRetryInterval, cleanupTimeout, func() (bool, error) {
+		_, err := pods.Get(context.TODO(), name, metav1.GetOptions{})
+		return apierrors.IsNotFound(err), nil
+	})
+	if err != nil {
+		return fmt.Errorf("pod %s/%s is still there %s after its deletion: %w", namespace, name, cleanupTimeout, err)
+	}
+	return nil
+}
+
 // privCommandTuplePodOnHost returns a pod that calls commandPre in an init container, then sleeps for an hour
-// and registers commandPost to be run in a PreStop handler.
+// and registers commandPost to be run in a PreStop handler. The container exits on the SIGTERM that follows
+// the handler, so deleting the pod doesn't take the whole termination grace period.
 func privCommandTuplePodOnHost(namespace, name, nodeName, commandPre string, commandPost []string) *core.Pod {
 	runAs := int64(0)
 	priv := true
@@ -3449,7 +3441,7 @@ func privCommandTuplePodOnHost(namespace, name, nodeName, commandPre string, com
 					Name:    name,
 					Image:   "busybox",
 					Command: []string{"/bin/sh"},
-					Args:    []string{"-c", "sleep 3600"},
+					Args:    []string{"-c", "trap 'exit 0' TERM; sleep 3600 & wait"},
 					VolumeMounts: []core.VolumeMount{
 						{
 							Name:      "hostroot",
@@ -3627,13 +3619,9 @@ func (f *Framework) RemoveObsoleteRemediationAndCheck(namespace, name, renderedM
 	return nil
 }
 
-func (f *Framework) WaitForGenericRemediationToBeAutoApplied(remName, remNamespace string) error {
-	return f.waitForGenericRemediationToBeAutoApplied(remName, remNamespace, f.WaitForNodesToBeReady)
-}
-
-// WaitForGenericRemediationToBeAutoAppliedInPool is
-// WaitForGenericRemediationToBeAutoApplied for a lane test: it waits only for
-// the nodes in pool, so other lanes rebooting don't hold it up.
+// WaitForGenericRemediationToBeAutoAppliedInPool waits until the remediation
+// is applied and the nodes in pool run it. It waits only for the nodes in
+// pool, so other lanes rebooting don't hold it up.
 func (f *Framework) WaitForGenericRemediationToBeAutoAppliedInPool(remName, remNamespace, pool string) error {
 	return f.waitForGenericRemediationToBeAutoApplied(remName, remNamespace, func() error {
 		// Applied only means the operator created the MachineConfig or

@@ -19,4 +19,7 @@ const (
 	CelContentFile                = "cel-content.yaml"
 	PrometheusTestSA              = "prometheus-query-sa"
 	FedoraTestImage               = "registry.fedoraproject.org/fedora:latest"
+	// clusterSingletonName is the name of OpenShift's cluster-scoped config
+	// and operator singletons, such as the APIServer and the KubeAPIServer.
+	clusterSingletonName = "cluster"
 )
