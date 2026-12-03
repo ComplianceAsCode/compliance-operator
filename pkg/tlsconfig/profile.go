@@ -18,9 +18,13 @@ var curveIDs = map[configv1.TLSGroup]tls.CurveID{
 	configv1.TLSGroupSecP384r1MLKEM1024: tls.SecP384r1MLKEM1024,
 }
 
-// NewTLSConfigFromProfile adds group conversion until CO can use the shared
-// helper's Kubernetes 1.36 dependencies. Unsupported ciphers and groups are
-// returned for logging; empty groups preserve existing curve preferences.
+// NewTLSConfigFromProfile adds group conversion to the shared TLS helper.
+// Unsupported ciphers and groups are returned for logging; empty groups preserve
+// existing curve preferences.
+// crypto/tls filters configured groups against its active FIPS policy.
+//
+// TODO: Remove this adapter in favor of the group-aware shared helper once CO
+// updates to Kubernetes 1.36.
 func NewTLSConfigFromProfile(profile configv1.TLSProfileSpec) (func(*tls.Config), []string) {
 	configure, unsupported := tlspkg.NewTLSConfigFromProfile(profile)
 	var curves []tls.CurveID
