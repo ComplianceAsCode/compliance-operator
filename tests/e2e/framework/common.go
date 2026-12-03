@@ -1605,7 +1605,11 @@ func (f *Framework) waitForSuiteScansStatusMulti(namespace, name string, targetS
 					log.Printf("Waiting for scan %s to appear in suite: %s", scanStatus.Name, name)
 					return false, nil
 				}
-				return false, fmt.Errorf("failed to get scan %s: %s", scanStatus.Name, err)
+				// The API server can drop a request, for example while
+				// kube-apiserver rolls out: retry, as for the suite above.
+				lastErr = fmt.Errorf("failed to get scan %s: %w", scanStatus.Name, err)
+				log.Printf("retrying. Got error: %v\n", lastErr)
+				return false, nil
 			}
 			if _, exists := scan.Annotations[compv1alpha1.ComplianceScanRescanAnnotation]; !exists {
 				// Move along, the rescan annotation has been
