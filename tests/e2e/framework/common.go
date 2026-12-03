@@ -3652,13 +3652,9 @@ func (f *Framework) RemoveObsoleteRemediationAndCheck(namespace, name, renderedM
 	return nil
 }
 
-func (f *Framework) WaitForGenericRemediationToBeAutoApplied(remName, remNamespace string) error {
-	return f.waitForGenericRemediationToBeAutoApplied(remName, remNamespace, f.WaitForNodesToBeReady)
-}
-
-// WaitForGenericRemediationToBeAutoAppliedInPool is
-// WaitForGenericRemediationToBeAutoApplied for a lane test: it waits only for
-// the nodes in pool, so other lanes rebooting don't hold it up.
+// WaitForGenericRemediationToBeAutoAppliedInPool waits until the remediation
+// is applied and the nodes in pool run it. It waits only for the nodes in
+// pool, so other lanes rebooting don't hold it up.
 func (f *Framework) WaitForGenericRemediationToBeAutoAppliedInPool(remName, remNamespace, pool string) error {
 	return f.waitForGenericRemediationToBeAutoApplied(remName, remNamespace, func() error {
 		// Applied only means the operator created the MachineConfig or

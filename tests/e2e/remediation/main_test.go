@@ -425,9 +425,13 @@ func TestVariableTemplate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// We need to check that the remediation is auto-applied
+	// We need to check that the remediation is auto-applied. It changes the
+	// APIServer config and no node, so there is no node rollout to wait for,
+	// and waiting for every node would wait for the lane tests' reboots.
 	remName := "audit-profile-set-test-audit-profile-set"
-	f.WaitForGenericRemediationToBeAutoApplied(remName, f.OperatorNamespace)
+	if err := f.WaitForRemediationState(remName, f.OperatorNamespace, compv1alpha1.RemediationApplied); err != nil {
+		t.Fatal(err)
+	}
 
 	// We can re-run the scan at this moment and check that it's now compliant
 	// and it's reflected in a CheckResult
