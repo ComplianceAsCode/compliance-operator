@@ -9,7 +9,6 @@ import (
 
 	compv1alpha1 "github.com/ComplianceAsCode/compliance-operator/pkg/apis/compliance/v1alpha1"
 	"github.com/ComplianceAsCode/compliance-operator/tests/e2e/framework"
-	configv1 "github.com/openshift/api/config/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -310,7 +309,12 @@ func TestRemediationWithUnsetValueNeedsReview(t *testing.T) {
 	}
 }
 
+// TestVariableTemplate runs in parallel with the lane tests. Its remediation
+// and the restore that follows roll out kube-apiserver, which takes over ten
+// minutes and which the test waits for when it ends. The lane tests don't
+// read the APIServer config and don't touch the control plane nodes.
 func TestVariableTemplate(t *testing.T) {
+	t.Parallel()
 	f := framework.Global
 	var baselineImage = fmt.Sprintf("%s:%s", brokenContentImagePath, "variabletemplate")
 	const requiredRule = "audit-profile-set"
@@ -321,10 +325,10 @@ func TestVariableTemplate(t *testing.T) {
 	// profile, which rolls out kube-apiserver, and deleting the remediation
 	// doesn't undo it. Read the profile before anything can change it and put
 	// it back when the test ends. t.Cleanup runs after the deferred deletes
-	// below, so the binding that auto-applies the remediation is deleted by
-	// then.
-	apiServerBeforeRemediation := &configv1.APIServer{}
-	if err := f.Client.Get(context.TODO(), types.NamespacedName{Name: "cluster"}, apiServerBeforeRemediation); err != nil {
+	// below, so the binding that auto-applies the remediation and its scan
+	// are gone by then.
+	apiServerBeforeRemediation, err := f.GetClusterAPIServer()
+	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -407,7 +411,13 @@ func TestVariableTemplate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Client.Delete(context.TODO(), ssb)
+	// Wait for the scan to go, so that nothing applies the remediation again
+	// after the cleanup above has put the audit profile back.
+	defer func() {
+		if err := f.DeleteScanSettingBindingAndWaitForCleanup(ssb); err != nil {
+			t.Logf("cleanup ScanSettingBinding %s: %v", ssb.Name, err)
+		}
+	}()
 
 	// Ensure that all the scans in the suite have finished and are marked as Done
 	err = f.WaitForSuiteScansStatus(f.OperatorNamespace, suiteName, compv1alpha1.PhaseDone, compv1alpha1.ResultNonCompliant)
