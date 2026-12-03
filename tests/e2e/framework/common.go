@@ -3152,12 +3152,9 @@ func (f *Framework) WaitForMachinePoolUpdate(name string, action machineConfigAc
 	return nil
 }
 
-// waitForNodesToBeReady waits until all the nodes in the cluster have
-// reached the expected machineConfig.
 // WaitForNodesToBeReadyInPool waits until every node in MachineConfigPool pool
-// runs its desired config. Unlike WaitForNodesToBeReady it ignores nodes in other
-// pools, so a destructive test running in one lane doesn't block on another
-// lane's reboot.
+// runs its desired config. It ignores nodes in other pools, so a destructive
+// test running in one lane doesn't block on another lane's reboot.
 func (f *Framework) WaitForNodesToBeReadyInPool(pool string) error {
 	selector := dynclient.MatchingLabels{fmt.Sprintf("node-role.kubernetes.io/%s", pool): ""}
 	err := wait.PollImmediate(machineOperationRetryInterval, machineOperationTimeout, func() (bool, error) {
@@ -3182,36 +3179,6 @@ func (f *Framework) WaitForNodesToBeReadyInPool(pool string) error {
 	})
 	if err != nil {
 		return fmt.Errorf("failed waiting for nodes in pool %s to be ready: %s", pool, err)
-	}
-	return nil
-}
-
-func (f *Framework) WaitForNodesToBeReady() error {
-	err := wait.PollImmediate(machineOperationRetryInterval, machineOperationTimeout, func() (bool, error) {
-		var nodes core.NodeList
-
-		f.Client.List(context.TODO(), &nodes, &dynclient.ListOptions{})
-		for _, node := range nodes.Items {
-			log.Printf("node %s has config %s, desired config %s state %s\n",
-				node.Name,
-				node.Annotations["machineconfiguration.openshift.io/currentConfig"],
-				node.Annotations["machineconfiguration.openshift.io/desiredConfig"],
-				node.Annotations["machineconfiguration.openshift.io/state"])
-
-			if (node.Annotations["machineconfiguration.openshift.io/currentConfig"] != node.Annotations["machineconfiguration.openshift.io/desiredConfig"]) ||
-				(node.Annotations["machineconfiguration.openshift.io/state"] != "Done") {
-				log.Printf("node %s still updating", node.Name)
-				return false, nil
-			}
-			log.Printf("node %s was updated", node.Name)
-		}
-
-		log.Printf("all machines updated")
-		return true, nil
-	})
-
-	if err != nil {
-		return fmt.Errorf("failed waiting for nodes to be ready: %s", err)
 	}
 	return nil
 }
