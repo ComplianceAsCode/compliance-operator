@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
@@ -4161,58 +4160,19 @@ func (f *Framework) InitRosaFrameworkWithoutManifest() error {
 	return f.ensureTestNamespaceExists()
 }
 
-func ocApplyYAMLString(yamlStr string) error {
-	ocPath, err := exec.LookPath("oc")
-	if err != nil {
-		return fmt.Errorf("oc binary not found: %w", err)
-	}
-	cmd := exec.Command(ocPath, "apply", "-f", "-")
-	cmd.Stdin = strings.NewReader(yamlStr)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("oc apply: %w: %s", err, strings.TrimSpace(string(out)))
-	}
-	return nil
-}
-
-// InstallComplianceOperatorSubscriptionRosa applies an OperatorGroup and Subscription with
-// PLATFORM=rosa in spec.config.env and a worker nodeSelector, as on a ROSA HCP cluster.
+// InstallComplianceOperatorSubscriptionRosa installs the operator through an OperatorGroup and
+// Subscription with PLATFORM=rosa in spec.config.env and a worker nodeSelector, as on a ROSA HCP
+// cluster.
 func (f *Framework) InstallComplianceOperatorSubscriptionRosa(channel, catalogSource, catalogSourceNamespace string) error {
-	ns := f.OperatorNamespace
-	yamlDoc := fmt.Sprintf(`apiVersion: operators.coreos.com/v1
-kind: OperatorGroup
-metadata:
-  name: %s
-  namespace: %s
-spec:
-  targetNamespaces:
-  - %s
----
-apiVersion: operators.coreos.com/v1alpha1
-kind: Subscription
-metadata:
-  name: compliance-operator
-  namespace: %s
-spec:
-  channel: %s
-  installPlanApproval: Automatic
-  name: compliance-operator
-  source: %s
-  sourceNamespace: %s
-  config:
-    nodeSelector:
-      node-role.kubernetes.io/worker: ""
-    env:
-    - name: PLATFORM
-      value: rosa
-`, ns, ns, ns, ns, channel, catalogSource, catalogSourceNamespace)
-
-	if err := ocApplyYAMLString(yamlDoc); err != nil {
-		return err
-	}
-	retryInterval := 5 * time.Second
-	timeout := 30 * time.Minute
-	return f.WaitForDeployment("compliance-operator", 1, retryInterval, timeout)
+	_, err := f.InstallOperatorFromCatalog(OLMInstallOptions{
+		CatalogSource:          catalogSource,
+		CatalogSourceNamespace: catalogSourceNamespace,
+		Channel:                channel,
+		Env:                    []corev1.EnvVar{{Name: "PLATFORM", Value: "rosa"}},
+		NodeSelector:           map[string]string{"node-role.kubernetes.io/worker": ""},
+		Timeout:                30 * time.Minute,
+	})
+	return err
 }
 
 // SkipRosaPreconditions returns a skip reason if the cluster is not suitable for
