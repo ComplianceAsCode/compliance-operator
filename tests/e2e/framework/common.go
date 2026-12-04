@@ -1665,7 +1665,9 @@ func (f *Framework) waitForSuiteScansStatusMulti(namespace, name string, targetS
 			// If the status was present in the suite, then /any/ error
 			// should fail the test as the scans should be read /from/
 			// the scan itself
-			f.WaitForScanStatus(namespace, scanStatus.Name, targetStatus)
+			if err := f.WaitForScanStatus(namespace, scanStatus.Name, targetStatus); err != nil {
+				return false, err
+			}
 		}
 
 		return true, nil

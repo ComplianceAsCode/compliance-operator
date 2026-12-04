@@ -661,7 +661,7 @@ e2e-deployment: e2e-set-image prep-e2e ## Run operator deployment end-to-end tes
 # nodes run across in parallel (one worker node per lane). Capped at the worker
 # count minus one: that spare worker stays out of the lanes, so the operator
 # and the pods evicted during lane reboots have somewhere to go. 5 lanes need 6
-# workers, which the e2e-aws-serial CI job provisions (COMPUTE_NODE_REPLICAS).
+# workers; the e2e-aws-remediation CI job has 3, so it runs 2.
 E2E_PARALLEL_POOLS?=5
 # How many remediation tests run at once. A lane test keeps its slot while it
 # waits for a lane, so this should cover all of the suite's parallel tests, or
@@ -673,13 +673,6 @@ E2E_REMEDIATION_PARALLELISM?=30
 E2E_RESTORE_TEST_POOLS?=false
 e2e-remediation: e2e-set-image prep-e2e ## Run remediation end-to-end tests; the ones that reboot nodes run in parallel across E2E_PARALLEL_POOLS lanes.
 	@LOG_CONTAINER_OUTPUT=1 CONTENT_IMAGE=$(E2E_CONTENT_IMAGE_PATH) BROKEN_CONTENT_IMAGE=$(E2E_BROKEN_CONTENT_IMAGE_PATH) E2E_PARALLEL_POOLS=$(E2E_PARALLEL_POOLS) $(GO) test ./tests/e2e/remediation $(E2E_GO_TEST_FLAGS) -parallel $(E2E_REMEDIATION_PARALLELISM) -args $(E2E_ARGS) -restoreTestPools=$(E2E_RESTORE_TEST_POOLS) | tee tests/e2e-remediation.log
-
-.PHONY: e2e-serial
-# The serial suite is gone; its lane tests run in the remediation suite. This
-# alias stays until the openshift/release change (ROX-37663) drops the
-# e2e-aws-serial job, which runs make e2e-serial on every PR (as does the
-# optional e2e-aws-serial-arm job).
-e2e-serial: e2e-remediation ## Deprecated alias of e2e-remediation, for the e2e-aws-serial CI job.
 
 .PHONY: e2e-tailoring
 e2e-tailoring: e2e-set-image prep-e2e ## Run profile tailoring end-to-end tests.

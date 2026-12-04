@@ -3215,7 +3215,6 @@ func TestSuiteScan(t *testing.T) {
 			t.Fatal(err)
 		}
 		// even INFO checks generate remediations, make sure the check was labeled appropriately
-		// even INFO checks generate remediations, make sure the check was labeled appropriately
 		f.AssertCheckRemediation(checkVsyscall.Name, checkVsyscall.Namespace, true)
 	}
 
@@ -3537,7 +3536,7 @@ func TestPlatformAndNodeSuiteScan(t *testing.T) {
 	f := framework.Global
 	// Changes the cluster OAuth config, as does TestTokenRulesPassOauthClientsConfigurable.
 	f.HoldScanLocks(t, "cluster-oauth")
-	suiteName := "test-suite-two-scans-with-platform"
+	suiteName := framework.GetObjNameFromTest(t)
 
 	workerScanName := fmt.Sprintf("%s-workers-scan", suiteName)
 	selectWorkers := map[string]string{
@@ -3694,7 +3693,7 @@ func TestPlatformAndNodeSuiteScan(t *testing.T) {
 		}
 	}()
 
-	suiteName = "test-suite-two-scans-with-platform-2"
+	suiteName = framework.GetObjNameFromTest(t) + "-2"
 	platformScanName = fmt.Sprintf("%s-platform-scan-2", suiteName)
 	exampleComplianceSuite = &compv1alpha1.ComplianceSuite{
 		ObjectMeta: metav1.ObjectMeta{
@@ -3840,19 +3839,19 @@ func TestRemoveProfileScan(t *testing.T) {
 	}
 	var lastErr error
 	timeouterr := wait.Poll(framework.RetryInterval, framework.Timeout, func() (bool, error) {
-		if lastErr := f.AssertScanDoesNotExist("ocp4-moderate", f.OperatorNamespace); lastErr != nil {
+		if lastErr = f.AssertScanDoesNotExist("ocp4-moderate", f.OperatorNamespace); lastErr != nil {
 			log.Printf("Retrying: %s\n", lastErr)
 			return false, nil
 		}
-		if lastErr := f.AssertScanDoesNotExist("ocp4-cis-node-master", f.OperatorNamespace); lastErr != nil {
+		if lastErr = f.AssertScanDoesNotExist("ocp4-cis-node-master", f.OperatorNamespace); lastErr != nil {
 			log.Printf("Retrying: %s\n", lastErr)
 			return false, nil
 		}
-		if lastErr := f.AssertScanDoesNotExist("ocp4-cis-node-worker", f.OperatorNamespace); lastErr != nil {
+		if lastErr = f.AssertScanDoesNotExist("ocp4-cis-node-worker", f.OperatorNamespace); lastErr != nil {
 			log.Printf("Retrying: %s\n", lastErr)
 			return false, nil
 		}
-		if lastErr := f.AssertScanDoesNotContainCheck(scanName, checkResult.Name, f.OperatorNamespace); lastErr != nil {
+		if lastErr = f.AssertScanDoesNotContainCheck(scanName, checkResult.Name, f.OperatorNamespace); lastErr != nil {
 			log.Printf("Retrying: %s\n", lastErr)
 			// print more info about the found check
 			ccr := &compv1alpha1.ComplianceCheckResult{}
@@ -3863,7 +3862,7 @@ func TestRemoveProfileScan(t *testing.T) {
 			}
 			return false, nil
 		}
-		log.Print("Scan ocp4-moderate, ocp4-cis-node-master and ocp4-cis-node-worker do not exist anymore\n")
+		log.Print("Scan ocp4-moderate, ocp4-cis-node-master and ocp4-cis-node-worker do not exist anymore")
 		log.Printf("Check %s doesn't exist anymore\n", checkResult.Name)
 		return true, nil
 	})
@@ -3973,7 +3972,7 @@ func TestResultServerNodeSelectorWorker(t *testing.T) {
 }
 
 // TestHighProfileManualRulesHaveInstructions verifies that all MANUAL rules in high profiles have instructions.
-// This test is serial because high profile scans are resource-intensive and long-running.
+// It is not parallel: high profile scans are resource-intensive and long-running.
 func TestHighProfileManualRulesHaveInstructions(t *testing.T) {
 	f := framework.Global
 	// The binding names each scan after its profile, so the profiles are
