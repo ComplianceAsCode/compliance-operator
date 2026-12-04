@@ -163,6 +163,7 @@ func ComplianceScanFromWrapper(sw *ComplianceScanSpecWrapper) *ComplianceScan {
 	}
 }
 
+// LowestCommonState returns the least advanced phase of the suite's scans.
 func (s *ComplianceSuite) LowestCommonState() ComplianceScanStatusPhase {
 	if len(s.Status.ScanStatuses) == 0 {
 		return PhasePending
@@ -171,7 +172,14 @@ func (s *ComplianceSuite) LowestCommonState() ComplianceScanStatusPhase {
 	lowestCommonState := PhaseDone
 
 	for _, scanStatusWrap := range s.Status.ScanStatuses {
-		lowestCommonState = stateCompare(lowestCommonState, scanStatusWrap.Phase)
+		scanPhase := scanStatusWrap.Phase
+		// A scan the suite has just created has no phase until the scan
+		// controller sets PENDING. Count it as PENDING, so the suite doesn't
+		// take the empty phase in that window.
+		if scanPhase == "" {
+			scanPhase = PhasePending
+		}
+		lowestCommonState = stateCompare(lowestCommonState, scanPhase)
 	}
 
 	return lowestCommonState
