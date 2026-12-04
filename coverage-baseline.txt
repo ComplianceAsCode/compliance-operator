@@ -4,12 +4,12 @@
 github.com/ComplianceAsCode/compliance-operator/bundle-hack	87.0
 github.com/ComplianceAsCode/compliance-operator/cmd/celctl	45.6
 github.com/ComplianceAsCode/compliance-operator/cmd/manager	24.8
-github.com/ComplianceAsCode/compliance-operator/pkg/apis/compliance/v1alpha1	7.5
+github.com/ComplianceAsCode/compliance-operator/pkg/apis/compliance/v1alpha1	9.2
 github.com/ComplianceAsCode/compliance-operator/pkg/celcontent	84.0
 github.com/ComplianceAsCode/compliance-operator/pkg/controller/common	33.7
 github.com/ComplianceAsCode/compliance-operator/pkg/controller/complianceremediation	53.2
 github.com/ComplianceAsCode/compliance-operator/pkg/controller/compliancescan	45.1
-github.com/ComplianceAsCode/compliance-operator/pkg/controller/compliancesuite	29.9
+github.com/ComplianceAsCode/compliance-operator/pkg/controller/compliancesuite	33.6
 github.com/ComplianceAsCode/compliance-operator/pkg/controller/customrule	65.7
 github.com/ComplianceAsCode/compliance-operator/pkg/controller/metrics	55.8
 github.com/ComplianceAsCode/compliance-operator/pkg/controller/profilebundle	14.5

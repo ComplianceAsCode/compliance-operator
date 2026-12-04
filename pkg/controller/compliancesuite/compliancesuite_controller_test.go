@@ -214,6 +214,31 @@ var _ = Describe("ComplianceSuiteController", func() {
 		})
 	})
 
+	Context("When the suite records a scan that has no phase yet", func() {
+		It("Should keep the suite PENDING instead of an empty phase", func() {
+			// The suite is PENDING from its first reconcile. The scan it then
+			// created has no phase until the scan controller sets PENDING.
+			suiteKey := types.NamespacedName{Name: suiteName, Namespace: namespace}
+			pendingSuite := &compv1alpha1.ComplianceSuite{}
+			Expect(reconciler.Client.Get(ctx, suiteKey, pendingSuite)).To(Succeed())
+			pendingSuite.Status.Phase = compv1alpha1.PhasePending
+			Expect(reconciler.Client.Status().Update(ctx, pendingSuite)).To(Succeed())
+
+			suiteToReconcile := &compv1alpha1.ComplianceSuite{}
+			Expect(reconciler.Client.Get(ctx, suiteKey, suiteToReconcile)).To(Succeed())
+			scan := &compv1alpha1.ComplianceScan{}
+			Expect(reconciler.Client.Get(ctx, types.NamespacedName{Name: "testScanNode", Namespace: namespace}, scan)).To(Succeed())
+			Expect(scan.Status.Phase).To(BeEmpty())
+
+			Expect(reconciler.reconcileScanStatus(suiteToReconcile, scan, logger)).To(Succeed())
+
+			updated := &compv1alpha1.ComplianceSuite{}
+			Expect(reconciler.Client.Get(ctx, suiteKey, updated)).To(Succeed())
+			Expect(updated.Status.ScanStatuses).To(HaveLen(1))
+			Expect(updated.Status.Phase).To(Equal(compv1alpha1.PhasePending))
+		})
+	})
+
 	Context("When launching a scan for a Profile", func() {
 		profileID := "xccdf_org.ssgproject.content_profile_foo"
 
