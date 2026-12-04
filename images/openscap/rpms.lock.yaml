@@ -11,20 +11,20 @@ arches:
     name: libxslt
     evr: 1.1.34-16.el9
     sourcerpm: libxslt-1.1.34-16.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/appstream/os/Packages/o/openscap-1.3.14-1.el9_8.aarch64.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/appstream/os/Packages/o/openscap-1.3.16-1.el9_9.aarch64.rpm
     repoid: rhel-9-for-aarch64-appstream-rpms
-    size: 2129342
-    checksum: sha256:90dd623ce6ba147d973f1cc1154c43d040efc9a41b2f96f9c3260e9795133c31
+    size: 2134871
+    checksum: sha256:72112380942b25521b98bd09908f6721cba870c52a1069d7d35809afe785a5fe
     name: openscap
-    evr: 1:1.3.14-1.el9_8
-    sourcerpm: openscap-1.3.14-1.el9_8.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/appstream/os/Packages/o/openscap-scanner-1.3.14-1.el9_8.aarch64.rpm
+    evr: 1:1.3.16-1.el9_9
+    sourcerpm: openscap-1.3.16-1.el9_9.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/appstream/os/Packages/o/openscap-scanner-1.3.16-1.el9_9.aarch64.rpm
     repoid: rhel-9-for-aarch64-appstream-rpms
-    size: 64719
-    checksum: sha256:7b83deeb32c5693aeeacc8ca65618cab899e1b1511ce95f957017fad2f78012c
+    size: 64774
+    checksum: sha256:00274d3d9cf9225d98131fd227ec53c6e06cad03b6b62cc4c26b4896cacb55a7
     name: openscap-scanner
-    evr: 1:1.3.14-1.el9_8
-    sourcerpm: openscap-1.3.14-1.el9_8.src.rpm
+    evr: 1:1.3.16-1.el9_9
+    sourcerpm: openscap-1.3.16-1.el9_9.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/appstream/os/Packages/x/xmlsec1-1.2.29-13.el9.aarch64.rpm
     repoid: rhel-9-for-aarch64-appstream-rpms
     size: 186448
@@ -214,12 +214,12 @@ arches:
     checksum: sha256:b28fc8b66c181f84b0a434433313d6c2d885622b60639cd5d41a726c09dcf715
     name: libxslt
     evr: 1.1.34-16.el9
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/appstream/source/SRPMS/Packages/o/openscap-1.3.14-1.el9_8.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/appstream/source/SRPMS/Packages/o/openscap-1.3.16-1.el9_9.src.rpm
     repoid: rhel-9-for-aarch64-appstream-source-rpms
-    size: 13993305
-    checksum: sha256:850491a67daa1831f0364154c4282876c32e3d1216c4e3be3e6ca547086263de
+    size: 14161868
+    checksum: sha256:d68f030c94878f78a06e349c4d59d2aa0646495e01b3d2c876ce07a15e2e7f59
     name: openscap
-    evr: 1:1.3.14-1.el9_8
+    evr: 1:1.3.16-1.el9_9
   - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/appstream/source/SRPMS/Packages/x/xmlsec1-1.2.29-13.el9.src.rpm
     repoid: rhel-9-for-aarch64-appstream-source-rpms
     size: 2000140
@@ -338,20 +338,20 @@ arches:
     name: libxslt
     evr: 1.1.34-16.el9
     sourcerpm: libxslt-1.1.34-16.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/appstream/os/Packages/o/openscap-1.3.14-1.el9_8.ppc64le.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/appstream/os/Packages/o/openscap-1.3.16-1.el9_9.ppc64le.rpm
     repoid: rhel-9-for-ppc64le-appstream-rpms
-    size: 2215757
-    checksum: sha256:b1a4f36c0f95d24747477821da175cee054a334c3453071db7dbefc3d6181768
+    size: 2212292
+    checksum: sha256:1650a42bbced0fff46f68693d2d91ee0449b8b0d352c193638335f7e26e19997
     name: openscap
-    evr: 1:1.3.14-1.el9_8
-    sourcerpm: openscap-1.3.14-1.el9_8.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/appstream/os/Packages/o/openscap-scanner-1.3.14-1.el9_8.ppc64le.rpm
+    evr: 1:1.3.16-1.el9_9
+    sourcerpm: openscap-1.3.16-1.el9_9.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/appstream/os/Packages/o/openscap-scanner-1.3.16-1.el9_9.ppc64le.rpm
     repoid: rhel-9-for-ppc64le-appstream-rpms
-    size: 67497
-    checksum: sha256:b06edfb3a6a7a3260e8c3220f92e2608a1283d81c29ba38fc41c26ba8e59285c
+    size: 67534
+    checksum: sha256:b519a7d80a905cbc6e2d781abc5774487dc9cc6883a53cbe502fd220ffbc397a
     name: openscap-scanner
-    evr: 1:1.3.14-1.el9_8
-    sourcerpm: openscap-1.3.14-1.el9_8.src.rpm
+    evr: 1:1.3.16-1.el9_9
+    sourcerpm: openscap-1.3.16-1.el9_9.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/appstream/os/Packages/x/xmlsec1-1.2.29-13.el9.ppc64le.rpm
     repoid: rhel-9-for-ppc64le-appstream-rpms
     size: 194901
@@ -548,12 +548,12 @@ arches:
     checksum: sha256:b28fc8b66c181f84b0a434433313d6c2d885622b60639cd5d41a726c09dcf715
     name: libxslt
     evr: 1.1.34-16.el9
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/appstream/source/SRPMS/Packages/o/openscap-1.3.14-1.el9_8.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/appstream/source/SRPMS/Packages/o/openscap-1.3.16-1.el9_9.src.rpm
     repoid: rhel-9-for-ppc64le-appstream-source-rpms
-    size: 13993305
-    checksum: sha256:850491a67daa1831f0364154c4282876c32e3d1216c4e3be3e6ca547086263de
+    size: 14161868
+    checksum: sha256:d68f030c94878f78a06e349c4d59d2aa0646495e01b3d2c876ce07a15e2e7f59
     name: openscap
-    evr: 1:1.3.14-1.el9_8
+    evr: 1:1.3.16-1.el9_9
   - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/appstream/source/SRPMS/Packages/x/xmlsec1-1.2.29-13.el9.src.rpm
     repoid: rhel-9-for-ppc64le-appstream-source-rpms
     size: 2000140
@@ -678,20 +678,20 @@ arches:
     name: libxslt
     evr: 1.1.34-16.el9
     sourcerpm: libxslt-1.1.34-16.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/appstream/os/Packages/o/openscap-1.3.14-1.el9_8.s390x.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/appstream/os/Packages/o/openscap-1.3.16-1.el9_9.s390x.rpm
     repoid: rhel-9-for-s390x-appstream-rpms
-    size: 2126578
-    checksum: sha256:3458f3594a0cfa8fd5bbb577b4ce493a5fa30ff2bd7543bdce3b219ea61587da
+    size: 2130924
+    checksum: sha256:83ed6e7fdd8d5016427be99b23921f28a36f86482c4ca19a4bdf03e763522e5a
     name: openscap
-    evr: 1:1.3.14-1.el9_8
-    sourcerpm: openscap-1.3.14-1.el9_8.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/appstream/os/Packages/o/openscap-scanner-1.3.14-1.el9_8.s390x.rpm
+    evr: 1:1.3.16-1.el9_9
+    sourcerpm: openscap-1.3.16-1.el9_9.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/appstream/os/Packages/o/openscap-scanner-1.3.16-1.el9_9.s390x.rpm
     repoid: rhel-9-for-s390x-appstream-rpms
-    size: 63325
-    checksum: sha256:4bfc367c12a2649ff8983a08374319a39946c6e513471cac9216d678a940546f
+    size: 63389
+    checksum: sha256:38481103f09ccc96ca3beff1fd2920f8303bf122ac12d579163c0e149ae03265
     name: openscap-scanner
-    evr: 1:1.3.14-1.el9_8
-    sourcerpm: openscap-1.3.14-1.el9_8.src.rpm
+    evr: 1:1.3.16-1.el9_9
+    sourcerpm: openscap-1.3.16-1.el9_9.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/appstream/os/Packages/x/xmlsec1-1.2.29-13.el9.s390x.rpm
     repoid: rhel-9-for-s390x-appstream-rpms
     size: 182822
@@ -881,12 +881,12 @@ arches:
     checksum: sha256:b28fc8b66c181f84b0a434433313d6c2d885622b60639cd5d41a726c09dcf715
     name: libxslt
     evr: 1.1.34-16.el9
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/appstream/source/SRPMS/Packages/o/openscap-1.3.14-1.el9_8.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/appstream/source/SRPMS/Packages/o/openscap-1.3.16-1.el9_9.src.rpm
     repoid: rhel-9-for-s390x-appstream-source-rpms
-    size: 13993305
-    checksum: sha256:850491a67daa1831f0364154c4282876c32e3d1216c4e3be3e6ca547086263de
+    size: 14161868
+    checksum: sha256:d68f030c94878f78a06e349c4d59d2aa0646495e01b3d2c876ce07a15e2e7f59
     name: openscap
-    evr: 1:1.3.14-1.el9_8
+    evr: 1:1.3.16-1.el9_9
   - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/appstream/source/SRPMS/Packages/x/xmlsec1-1.2.29-13.el9.src.rpm
     repoid: rhel-9-for-s390x-appstream-source-rpms
     size: 2000140
@@ -1005,20 +1005,20 @@ arches:
     name: libxslt
     evr: 1.1.34-16.el9
     sourcerpm: libxslt-1.1.34-16.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/appstream/os/Packages/o/openscap-1.3.14-1.el9_8.x86_64.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/appstream/os/Packages/o/openscap-1.3.16-1.el9_9.x86_64.rpm
     repoid: rhel-9-for-x86_64-appstream-rpms
-    size: 2163279
-    checksum: sha256:b8c196355ff8e9d5fb90f4fda509a81a226ef8bf368aa6bc0ca0a0431f97804e
+    size: 2159902
+    checksum: sha256:b479bac09aae4eb2e2384a7a91e283e5c6fec54a0574c0572b39943e46817823
     name: openscap
-    evr: 1:1.3.14-1.el9_8
-    sourcerpm: openscap-1.3.14-1.el9_8.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/appstream/os/Packages/o/openscap-scanner-1.3.14-1.el9_8.x86_64.rpm
+    evr: 1:1.3.16-1.el9_9
+    sourcerpm: openscap-1.3.16-1.el9_9.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/appstream/os/Packages/o/openscap-scanner-1.3.16-1.el9_9.x86_64.rpm
     repoid: rhel-9-for-x86_64-appstream-rpms
-    size: 65040
-    checksum: sha256:40e80709084f2a687f24151f17b5238a2471fe20a63610c22bd13019bf3f44d9
+    size: 65094
+    checksum: sha256:fd269bc92504142f3731be0a64cc160d3ef4320662f34ff8c317bf2a0257d227
     name: openscap-scanner
-    evr: 1:1.3.14-1.el9_8
-    sourcerpm: openscap-1.3.14-1.el9_8.src.rpm
+    evr: 1:1.3.16-1.el9_9
+    sourcerpm: openscap-1.3.16-1.el9_9.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/appstream/os/Packages/x/xmlsec1-1.2.29-13.el9.x86_64.rpm
     repoid: rhel-9-for-x86_64-appstream-rpms
     size: 196578
@@ -1208,12 +1208,12 @@ arches:
     checksum: sha256:b28fc8b66c181f84b0a434433313d6c2d885622b60639cd5d41a726c09dcf715
     name: libxslt
     evr: 1.1.34-16.el9
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/appstream/source/SRPMS/Packages/o/openscap-1.3.14-1.el9_8.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/appstream/source/SRPMS/Packages/o/openscap-1.3.16-1.el9_9.src.rpm
     repoid: rhel-9-for-x86_64-appstream-source-rpms
-    size: 13993305
-    checksum: sha256:850491a67daa1831f0364154c4282876c32e3d1216c4e3be3e6ca547086263de
+    size: 14161868
+    checksum: sha256:d68f030c94878f78a06e349c4d59d2aa0646495e01b3d2c876ce07a15e2e7f59
     name: openscap
-    evr: 1:1.3.14-1.el9_8
+    evr: 1:1.3.16-1.el9_9
   - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/appstream/source/SRPMS/Packages/x/xmlsec1-1.2.29-13.el9.src.rpm
     repoid: rhel-9-for-x86_64-appstream-source-rpms
     size: 2000140
