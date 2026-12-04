@@ -3840,19 +3840,19 @@ func TestRemoveProfileScan(t *testing.T) {
 	}
 	var lastErr error
 	timeouterr := wait.Poll(framework.RetryInterval, framework.Timeout, func() (bool, error) {
-		if lastErr := f.AssertScanDoesNotExist("ocp4-moderate", f.OperatorNamespace); lastErr != nil {
+		if lastErr = f.AssertScanDoesNotExist("ocp4-moderate", f.OperatorNamespace); lastErr != nil {
 			log.Printf("Retrying: %s\n", lastErr)
 			return false, nil
 		}
-		if lastErr := f.AssertScanDoesNotExist("ocp4-cis-node-master", f.OperatorNamespace); lastErr != nil {
+		if lastErr = f.AssertScanDoesNotExist("ocp4-cis-node-master", f.OperatorNamespace); lastErr != nil {
 			log.Printf("Retrying: %s\n", lastErr)
 			return false, nil
 		}
-		if lastErr := f.AssertScanDoesNotExist("ocp4-cis-node-worker", f.OperatorNamespace); lastErr != nil {
+		if lastErr = f.AssertScanDoesNotExist("ocp4-cis-node-worker", f.OperatorNamespace); lastErr != nil {
 			log.Printf("Retrying: %s\n", lastErr)
 			return false, nil
 		}
-		if lastErr := f.AssertScanDoesNotContainCheck(scanName, checkResult.Name, f.OperatorNamespace); lastErr != nil {
+		if lastErr = f.AssertScanDoesNotContainCheck(scanName, checkResult.Name, f.OperatorNamespace); lastErr != nil {
 			log.Printf("Retrying: %s\n", lastErr)
 			// print more info about the found check
 			ccr := &compv1alpha1.ComplianceCheckResult{}
