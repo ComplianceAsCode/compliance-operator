@@ -4151,10 +4151,10 @@ func (f *Framework) RegisterComplianceResourceSchemes() error {
 	return f.addFrameworks()
 }
 
-// InitRosa73945FrameworkWithoutManifest switches to the project root and ensures the operator namespace exists.
+// InitRosaFrameworkWithoutManifest switches to the project root and ensures the operator namespace exists.
 // Used when E2E_SKIP_FRAMEWORK_SETUP=true to install the operator via Subscription instead of YAML manifests.
-func (f *Framework) InitRosa73945FrameworkWithoutManifest() error {
-	log.Printf("switching to %s directory for ROSA 73945 OLM setup", f.projectRoot)
+func (f *Framework) InitRosaFrameworkWithoutManifest() error {
+	log.Printf("switching to %s directory for the ROSA OLM setup", f.projectRoot)
 	if err := os.Chdir(f.projectRoot); err != nil {
 		return fmt.Errorf("failed to change directory to project root: %w", err)
 	}
@@ -4175,9 +4175,9 @@ func ocApplyYAMLString(yamlStr string) error {
 	return nil
 }
 
-// InstallComplianceOperatorSubscriptionRosa73945 applies an OperatorGroup and Subscription with
-// PLATFORM=rosa in spec.config.env and a worker nodeSelector, matching TC 73945 / subscription_hypershift_env.
-func (f *Framework) InstallComplianceOperatorSubscriptionRosa73945(channel, catalogSource, catalogSourceNamespace string) error {
+// InstallComplianceOperatorSubscriptionRosa applies an OperatorGroup and Subscription with
+// PLATFORM=rosa in spec.config.env and a worker nodeSelector, as on a ROSA HCP cluster.
+func (f *Framework) InstallComplianceOperatorSubscriptionRosa(channel, catalogSource, catalogSourceNamespace string) error {
 	ns := f.OperatorNamespace
 	yamlDoc := fmt.Sprintf(`apiVersion: operators.coreos.com/v1
 kind: OperatorGroup
@@ -4215,14 +4215,15 @@ spec:
 	return f.WaitForDeployment("compliance-operator", 1, retryInterval, timeout)
 }
 
-// SkipRosa73945Preconditions returns a skip reason if the cluster is not suitable for TC 73945, or "" if OK.
+// SkipRosaPreconditions returns a skip reason if the cluster is not suitable for
+// TestRosaHCPSubscriptionAndNodeProfilesScan, or "" if OK.
 // Expects Platform=rosa, hosted control plane (External topology), single-arch amd64 workers, and CatalogSource present.
-func (f *Framework) SkipRosa73945Preconditions(catalogSourceName, catalogSourceNamespace string) (string, error) {
+func (f *Framework) SkipRosaPreconditions(catalogSourceName, catalogSourceNamespace string) (string, error) {
 	if f.Platform != "rosa" {
 		return fmt.Sprintf("platform is %q (need --platform rosa)", f.Platform), nil
 	}
 	if f.OperatorNamespace != "openshift-compliance" {
-		return fmt.Sprintf("operator namespace is %q (set %s=openshift-compliance for TC 73945)", f.OperatorNamespace, TestOperatorNamespaceEnv), nil
+		return fmt.Sprintf("operator namespace is %q (set %s=openshift-compliance for the ROSA HCP test)", f.OperatorNamespace, TestOperatorNamespaceEnv), nil
 	}
 
 	// Use oc (not the dynamic client): before RegisterComplianceResourceSchemes, config.openshift.io
@@ -4248,7 +4249,7 @@ func (f *Framework) SkipRosa73945Preconditions(catalogSourceName, catalogSourceN
 	for _, n := range nodes.Items {
 		arch := n.Labels[corev1.LabelArchStable]
 		if arch != "" && arch != "amd64" {
-			return fmt.Sprintf("node %s has arch %q (TC 73945 expects single-arch amd64)", n.Name, arch), nil
+			return fmt.Sprintf("node %s has arch %q (the ROSA HCP test expects single-arch amd64)", n.Name, arch), nil
 		}
 	}
 
