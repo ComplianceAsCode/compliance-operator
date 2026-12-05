@@ -138,6 +138,9 @@ E2E_CLEANUP_ON_ERROR?=false
 # tests (see doc/e2e-tests.md):
 #   E2E_SKIP_FRAMEWORK_SETUP=true TEST_OPERATOR_NAMESPACE=<namespace>
 #     use the operator already running in <namespace>; it is never deployed or deleted.
+#   E2E_INSTALL_METHOD=subscription E2E_OLM_SOURCE=<CatalogSource>
+#   [E2E_OLM_SOURCE_NAMESPACE=openshift-marketplace] [E2E_OLM_CHANNEL=<channel>]
+#     install the operator through an OLM Subscription first, and uninstall it at teardown.
 E2E_ARGS=-root=$(PROJECT_DIR) -globalMan=$(TEST_CRD) -namespacedMan=$(TEST_DEPLOY) -cleanupOnError=$(E2E_CLEANUP_ON_ERROR) -testType=$(E2E_TEST_TYPE)
 TEST_OPTIONS?=-timeout=20m
 COVERAGE_BASELINE?=coverage-baseline.txt

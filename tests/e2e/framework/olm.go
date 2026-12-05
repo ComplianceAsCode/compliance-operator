@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"reflect"
 	"strings"
 	"time"
@@ -78,6 +79,23 @@ type OLMInstallation struct {
 	// OperatorGroup is set when the install created the namespace's
 	// OperatorGroup, which UninstallOperator then deletes.
 	OperatorGroup string
+}
+
+// OLMInstallOptionsFromEnv returns the install options for
+// E2E_INSTALL_METHOD=subscription: the CatalogSource from E2E_OLM_SOURCE
+// (required) and E2E_OLM_SOURCE_NAMESPACE, and the channel from
+// E2E_OLM_CHANNEL.
+func OLMInstallOptionsFromEnv() (OLMInstallOptions, error) {
+	opts := OLMInstallOptions{
+		CatalogSource:          os.Getenv(OLMSourceEnv),
+		CatalogSourceNamespace: os.Getenv(OLMSourceNamespaceEnv),
+		Channel:                os.Getenv(OLMChannelEnv),
+	}
+	if opts.CatalogSource == "" {
+		return opts, fmt.Errorf("%s=%s needs %s, the name of the CatalogSource to install the operator from",
+			InstallMethodEnv, InstallMethodSubscription, OLMSourceEnv)
+	}
+	return opts, nil
 }
 
 func (o OLMInstallOptions) withDefaults(namespace string) OLMInstallOptions {

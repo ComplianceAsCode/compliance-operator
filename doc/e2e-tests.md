@@ -264,3 +264,54 @@ cluster you keep, restart the operator pod before running scan-config again.
 
 The rosa and upgrade suites read `E2E_SKIP_FRAMEWORK_SETUP` too, with their
 own meaning: see their `TestMain`.
+
+### Install the operator through OLM first
+
+Set `E2E_INSTALL_METHOD=subscription` and `E2E_OLM_SOURCE` to the name of a
+CatalogSource, for example one created from the index image under test:
+
+```console
+$ cat <<EOF | oc apply -f -
+apiVersion: operators.coreos.com/v1alpha1
+kind: CatalogSource
+metadata:
+  name: compliance-operator-index
+  namespace: openshift-marketplace
+spec:
+  sourceType: grpc
+  image: <index image>
+EOF
+$ oc wait catalogsource/compliance-operator-index -n openshift-marketplace \
+    --for=jsonpath='{.status.connectionState.lastObservedState}'=READY --timeout=10m
+$ make e2e-scan-config E2E_INSTALL_METHOD=subscription E2E_OLM_SOURCE=compliance-operator-index \
+    E2E_OLM_CHANNEL=stable TEST_OPERATOR_NAMESPACE=openshift-compliance
+```
+
+Instead of deploying the manifests, `SetUp` creates the namespace if needed,
+an OperatorGroup unless the namespace has one, and a `compliance-operator`
+Subscription to the CatalogSource in `E2E_OLM_SOURCE_NAMESPACE` (default
+`openshift-marketplace`) on the channel `E2E_OLM_CHANNEL` (default: the
+package's default channel). It waits up to 30 minutes, as for a manifest
+install, for the CSV the Subscription installed to reach `Succeeded` and for
+that CSV's Deployments to be available, and then goes on as after a manifest
+deploy: unless `SKIP_MCP_SETUP` is set, it creates the e2e MachineConfigPools
+and ScanSettings and turns on `debug` in the default ScanSettings. `SetUp`
+checks `E2E_OLM_SOURCE` before it changes anything, and if the install fails
+it uninstalls through the Subscription, as `TearDown` would, before it fails.
+
+`TearDown` removes what it removes after a manifest deploy, except that it
+uninstalls the operator through OLM instead of deleting the manifests: it
+deletes the default ProfileBundles, the Subscription, the CSV, the
+OperatorGroup if `SetUp` created it, and the namespace, even if the namespace
+existed before `SetUp`. OLM leaves the CRDs in place, so a later run that
+deploys the manifests on the same cluster fails to create them
+(`AlreadyExists`): delete the `compliance.openshift.io` CRDs before such a run.
+
+Like a manifest deploy, each suite installs and removes its own operator. When
+several suites run one after the other on the same cluster, set
+`E2E_CLEANUP_ON_ERROR=true` so that a failed suite removes its operator too.
+To install once for several suites, install the operator with any tool and run
+each suite with `E2E_SKIP_FRAMEWORK_SETUP=true`.
+
+Tests that install the operator themselves can use the framework's
+`InstallOperatorFromCatalog` and `UninstallOperator`.
