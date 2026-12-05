@@ -214,3 +214,53 @@ In order to run e2e test on your local cluster, from the project’s root direct
 execute the following command:
 
 `make e2e E2E_GO_TEST_FLAGS="-v -timeout 45m -run TestE2E/Parallel_tests/<testname>"`
+
+## Running suites against an operator installed through OLM
+
+Release testing installs the operator from an index (FBC) image through OLM
+instead of from the manifests in this repository. The framework's `SetUp` and
+`TearDown` can run a suite against such an operator: they read the variables
+below in every suite, and `make` passes them to the tests whether you set them
+on its command line or in the environment. The scan-config, tailoring and
+parsing suites (`make e2e-scan-config`, `make e2e-tailoring`,
+`make e2e-parsing` and the `-critical` variants) need nothing else from a
+manifest deploy, so they are the ones to run this way. The remediation suite
+refuses the variables: its MachineConfigPool lanes need the manifest deploy.
+
+### Use an operator that is already installed
+
+Set `E2E_SKIP_FRAMEWORK_SETUP=true` and `TEST_OPERATOR_NAMESPACE` to the
+namespace the operator runs in:
+
+```console
+$ make e2e-scan-config E2E_SKIP_FRAMEWORK_SETUP=true TEST_OPERATOR_NAMESPACE=openshift-compliance
+```
+
+`SetUp` never deploys, changes or deletes the operator. Before the tests it
+checks that the `compliance-operator` Deployment exists in that namespace (and
+fails right away if there is none), creates the `co-metrics-client`
+ClusterRole and ClusterRoleBinding and the `metrics-token` Secret the metrics
+tests use, waits for the Deployment to be available, and waits for the `ocp4`
+ProfileBundle, and `rhcos4` on architectures that ship it, to be `VALID`. It
+doesn't create the e2e MachineConfigPools or ScanSettings, and doesn't turn on
+`debug` in the operator's default ScanSettings, so scan pods go away when their
+scan is done. After the tests, `TearDown` leaves the operator, its namespace
+and the metrics resources in place.
+
+The cluster needs:
+
+* the operator running in `TEST_OPERATOR_NAMESPACE`, with the ProfileBundles
+  and the `default` ScanSetting it creates at startup;
+* that namespace labeled like [config/ns/ns.yaml](../config/ns/ns.yaml)
+  (privileged pod security, `openshift.io/cluster-monitoring: "true"`), as
+  the operator's install instructions ask;
+* `CONTENT_IMAGE` and `BROKEN_CONTENT_IMAGE` in the environment of the test
+  run, which the `make` targets set, since the tests create their own
+  ProfileBundles from them.
+
+`TestSingleScanSucceeds` in scan-config checks exact per-scan metric counters,
+which only hold the first time it runs against an operator process. On a
+cluster you keep, restart the operator pod before running scan-config again.
+
+The rosa and upgrade suites read `E2E_SKIP_FRAMEWORK_SETUP` too, with their
+own meaning: see their `TestMain`.

@@ -95,6 +95,10 @@ type Framework struct {
 
 	// stopPodLogs cancels the background pod-log collector started in SetUp.
 	stopPodLogs func()
+
+	// operatorSource is where SetUp got the operator from, so that TearDown
+	// knows what to undo.
+	operatorSource operatorSource
 }
 
 // Option configures a suite's Framework. Pass it to NewFramework.

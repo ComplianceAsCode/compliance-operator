@@ -12,6 +12,7 @@ import (
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	compv1alpha1 "github.com/ComplianceAsCode/compliance-operator/pkg/apis/compliance/v1alpha1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -55,16 +56,67 @@ func (f *Framework) CleanUpOnError() bool {
 	return f.cleanupOnError
 }
 
+// operatorSource is where SetUp gets the operator from.
+type operatorSource int
+
+const (
+	// operatorFromManifests deploys the operator from the e2e manifests.
+	operatorFromManifests operatorSource = iota
+	// operatorInstalled uses the operator already running in
+	// TEST_OPERATOR_NAMESPACE (E2E_SKIP_FRAMEWORK_SETUP=true).
+	operatorInstalled
+)
+
+// chooseOperatorSource picks where SetUp gets the operator from, given the
+// values of E2E_SKIP_FRAMEWORK_SETUP and TEST_OPERATOR_NAMESPACE.
+func chooseOperatorSource(skipSetup bool, operatorNamespace string) (operatorSource, error) {
+	if !skipSetup {
+		return operatorFromManifests, nil
+	}
+	if operatorNamespace == "" {
+		return 0, fmt.Errorf("%s=true needs %s, the namespace the installed operator runs in",
+			SkipFrameworkSetupEnv, TestOperatorNamespaceEnv)
+	}
+	return operatorInstalled, nil
+}
+
+// SetUp prepares the cluster for a suite. It deploys the operator from the e2e
+// manifests, waits for it and its default ProfileBundles and, unless
+// SKIP_MCP_SETUP is set, creates the e2e MachineConfigPools and ScanSettings.
+//
+// With E2E_SKIP_FRAMEWORK_SETUP=true it uses the operator already running in
+// TEST_OPERATOR_NAMESPACE instead, and changes nothing about it: it waits for
+// the operator and its default ProfileBundles, but creates no MachineConfigPools
+// or ScanSettings and leaves the operator's default ScanSettings alone.
+// TearDown then leaves the operator and its namespace in place.
 func (f *Framework) SetUp() error {
+	source, err := chooseOperatorSource(SkipFrameworkSetup(), os.Getenv(TestOperatorNamespaceEnv))
+	if err != nil {
+		return err
+	}
+	if source != operatorFromManifests && f.useTestPools {
+		return fmt.Errorf("the suite's MachineConfigPool lanes need the operator deployed from the manifests, unset %s",
+			SkipFrameworkSetupEnv)
+	}
+	f.operatorSource = source
+
 	log.Printf("switching to %s directory to setup and execute tests", f.projectRoot)
-	err := os.Chdir(f.projectRoot)
+	err = os.Chdir(f.projectRoot)
 	if err != nil {
 		return fmt.Errorf("failed to change directory to project root: %w", err)
 	}
 
-	err = f.ensureTestNamespaceExists()
-	if err != nil {
-		return fmt.Errorf("unable to create or use namespace %s for testing: %w", f.OperatorNamespace, err)
+	if source == operatorInstalled {
+		log.Printf("%s=true: running against the operator installed in %s", SkipFrameworkSetupEnv, f.OperatorNamespace)
+		err = f.checkInstalledOperator()
+		if err != nil {
+			return err
+		}
+	} else {
+		err = f.ensureTestNamespaceExists()
+		if err != nil {
+			return fmt.Errorf("unable to create or use namespace %s for testing: %w", f.OperatorNamespace, err)
+		}
 	}
 
 	// Start streaming pod logs to $ARTIFACT_DIR as early as possible so that
@@ -72,10 +124,12 @@ func (f *Framework) SetUp() error {
 	// when ARTIFACT_DIR is unset (local runs).
 	f.stopPodLogs = f.StartPodLogCollector()
 
-	log.Printf("creating cluster resources in %s", f.globalManPath)
-	err = f.createFromYAMLFile(&f.globalManPath)
-	if err != nil {
-		return fmt.Errorf("failed to setup test resources: %w", err)
+	if source == operatorFromManifests {
+		log.Printf("creating cluster resources in %s", f.globalManPath)
+		err = f.createFromYAMLFile(&f.globalManPath)
+		if err != nil {
+			return fmt.Errorf("failed to setup test resources: %w", err)
+		}
 	}
 
 	err = f.addFrameworks()
@@ -94,22 +148,24 @@ func (f *Framework) SetUp() error {
 		}
 	}
 
-	err = f.replaceNamespaceFromManifest()
-	if err != nil {
-		return err
-	}
-
-	if f.useTestPools {
-		f.pinOperatorToMasters, err = f.shouldPinOperatorToMasters()
+	if source == operatorFromManifests {
+		err = f.replaceNamespaceFromManifest()
 		if err != nil {
 			return err
 		}
-	}
 
-	log.Printf("creating namespaced resources in %s", *f.NamespacedManPath)
-	err = f.createFromYAMLFile(f.NamespacedManPath)
-	if err != nil {
-		return fmt.Errorf("failed to setup test resources: %w", err)
+		if f.useTestPools {
+			f.pinOperatorToMasters, err = f.shouldPinOperatorToMasters()
+			if err != nil {
+				return err
+			}
+		}
+
+		log.Printf("creating namespaced resources in %s", *f.NamespacedManPath)
+		err = f.createFromYAMLFile(f.NamespacedManPath)
+		if err != nil {
+			return fmt.Errorf("failed to setup test resources: %w", err)
+		}
 	}
 
 	err = f.initializeMetricsTestResources()
@@ -138,6 +194,11 @@ func (f *Framework) SetUp() error {
 	err = f.WaitForProfileBundleStatus("ocp4", compv1alpha1.DataStreamValid)
 	if err != nil {
 		return err
+	}
+
+	if source == operatorInstalled {
+		log.Printf("%s=true: skipping e2e ScanSettings and MachineConfigPool setup", SkipFrameworkSetupEnv)
+		return nil
 	}
 
 	if os.Getenv("SKIP_MCP_SETUP") != "" {
@@ -181,12 +242,18 @@ func (f *Framework) SetUp() error {
 // and assumes a specific order. All namespaced resources must be cleaned up before
 // deleting the cluster-wide resources, like roles, service accounts, or the deployment.
 // If we don't properly cleanup resources before deleting CRDs, it leaves resources in a
-// terminating state, making them harder to cleanup.
+// terminating state, making them harder to cleanup. After a SetUp with
+// E2E_SKIP_FRAMEWORK_SETUP=true it leaves the operator and its namespace in place.
 func (f *Framework) TearDown() error {
 	// Stop the pod-log collector first so its log files are flushed and closed
 	// before we start deleting resources.
 	if f.stopPodLogs != nil {
 		f.stopPodLogs()
+	}
+
+	if f.operatorSource == operatorInstalled {
+		log.Printf("%s=true: leaving the operator in %s in place", SkipFrameworkSetupEnv, f.OperatorNamespace)
+		return nil
 	}
 
 	// Make sure all scans are cleaned up before we delete the CRDs. Scans should be cleaned up
@@ -288,5 +355,20 @@ func (f *Framework) TearDown() error {
 	}
 	log.Printf("Namespace %s successfully deleted\n", f.OperatorNamespace)
 
+	return nil
+}
+
+// checkInstalledOperator fails right away when f.OperatorNamespace has no
+// compliance-operator Deployment to run the suite against.
+func (f *Framework) checkInstalledOperator() error {
+	const name = "compliance-operator"
+	_, err := f.KubeClient.AppsV1().Deployments(f.OperatorNamespace).Get(context.TODO(), name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return fmt.Errorf("no %s Deployment in namespace %s, set %s to the namespace the operator is installed in",
+			name, f.OperatorNamespace, TestOperatorNamespaceEnv)
+	}
+	if err != nil {
+		return fmt.Errorf("failed to get the %s Deployment in namespace %s: %w", name, f.OperatorNamespace, err)
+	}
 	return nil
 }
