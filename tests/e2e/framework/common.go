@@ -453,7 +453,7 @@ func (f *Framework) addFrameworks() error {
 }
 
 // EnsureE2ESchemes registers API schemes on the framework client when tests run against an
-// existing cluster install without SetUp (see E2E_SKIP_FRAMEWORK_SETUP in prerelease tests).
+// existing cluster install without SetUp (see E2E_SKIP_FRAMEWORK_SETUP in the upgrade tests).
 func (f *Framework) EnsureE2ESchemes() error {
 	return f.addFrameworks()
 }

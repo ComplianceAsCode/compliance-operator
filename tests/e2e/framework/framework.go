@@ -133,7 +133,19 @@ const (
 
 	TestOperatorNamespaceEnv = "TEST_OPERATOR_NAMESPACE"
 	TestWatchNamespaceEnv    = "TEST_WATCH_NAMESPACE"
+
+	// SkipFrameworkSetupEnv set to "true" makes a suite use the operator
+	// already installed in TEST_OPERATOR_NAMESPACE, for example by OLM from
+	// a catalog, instead of deploying it from the e2e manifests.
+	SkipFrameworkSetupEnv = "E2E_SKIP_FRAMEWORK_SETUP"
 )
+
+// SkipFrameworkSetup reports whether E2E_SKIP_FRAMEWORK_SETUP=true, that is
+// whether the suite uses an operator that is already installed instead of
+// deploying one.
+func SkipFrameworkSetup() bool {
+	return os.Getenv(SkipFrameworkSetupEnv) == "true"
+}
 
 func (opts *frameworkOpts) addToFlagSet(flagset *flag.FlagSet) {
 	flagset.StringVar(&opts.projectRoot, ProjRootFlag, "", "path to project root")
