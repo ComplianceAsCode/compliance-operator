@@ -613,6 +613,10 @@ catalog-push: ## Push a catalog image.
 
 ##@ Testing
 
+# test-unit also runs the e2e framework's own unit tests, which use fake clients and need no
+# cluster. TESTABLE_PKGS leaves out the test directories, so they run on their own, outside the
+# coverage baseline. Image builds run test-unit without tests/e2e (see .dockerignore), so the
+# step is skipped there.
 .PHONY: test-unit
 test-unit: fmt ## Run the unit tests
 ifndef JUNITFILE
@@ -623,6 +627,7 @@ endif
 	@if [ -f $(COVERAGE_BASELINE) ]; then \
 		hack/check-coverage.sh .test-output.log $(COVERAGE_BASELINE); \
 	fi
+	@if [ -d tests/e2e/framework ]; then $(GO) test $(TEST_OPTIONS) ./tests/e2e/framework/; fi
 
 .PHONY: test-coverage
 test-coverage: fmt ## Run the unit tests and generate a coverage report
