@@ -16,12 +16,12 @@ var contentImagePath string
 
 func TestMain(m *testing.M) {
 	f := framework.NewFramework()
-	skipManifest := os.Getenv("E2E_SKIP_FRAMEWORK_SETUP") == "true"
+	skipManifest := framework.SkipFrameworkSetup()
 	var err error
 	if !skipManifest {
 		err = f.SetUp()
 	} else {
-		err = f.InitRosa73945FrameworkWithoutManifest()
+		err = f.InitRosaFrameworkWithoutManifest()
 	}
 	if err != nil {
 		log.Fatal(err)
@@ -37,7 +37,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestInstallOnlyParsesNodeProfiles(t *testing.T) {
-	if os.Getenv("E2E_SKIP_FRAMEWORK_SETUP") == "true" {
+	if framework.SkipFrameworkSetup() {
 		t.Skip("requires manifest-based SetUp; run without E2E_SKIP_FRAMEWORK_SETUP")
 	}
 	t.Parallel()
@@ -64,7 +64,7 @@ func TestInstallOnlyParsesNodeProfiles(t *testing.T) {
 }
 
 func TestScanSetting(t *testing.T) {
-	if os.Getenv("E2E_SKIP_FRAMEWORK_SETUP") == "true" {
+	if framework.SkipFrameworkSetup() {
 		t.Skip("requires manifest-based SetUp; run without E2E_SKIP_FRAMEWORK_SETUP")
 	}
 	f := framework.Global
@@ -91,7 +91,7 @@ func TestScanSetting(t *testing.T) {
 	}
 }
 
-// Test73945RosaHCPSubscriptionAndNodeProfilesScan ports TC 73945: ROSA HCP cluster with Compliance Operator
+// TestRosaHCPSubscriptionAndNodeProfilesScan covers a ROSA HCP cluster with the Compliance Operator
 // installed via OLM Subscription (PLATFORM=rosa in spec.config.env), hosted profile expectations, and a
 // two-profile node scan (ocp4-pci-dss-node + ocp4-cis-node) expecting COMPLIANT and exit code 0 in result ConfigMaps.
 //
@@ -101,9 +101,9 @@ func TestScanSetting(t *testing.T) {
 //	  go test ./tests/e2e/rosa -v -args -root=<repo> -globalMan=<crd> -namespacedMan=<deploy> --platform rosa
 //
 // Optional: E2E_OLM_CHANNEL=stable E2E_OLM_SOURCE=redhat-operators E2E_OLM_SOURCE_NAMESPACE=openshift-marketplace
-func Test73945RosaHCPSubscriptionAndNodeProfilesScan(t *testing.T) {
-	if os.Getenv("E2E_SKIP_FRAMEWORK_SETUP") != "true" {
-		t.Skip("TC 73945 requires OLM Subscription install: set E2E_SKIP_FRAMEWORK_SETUP=true and TEST_OPERATOR_NAMESPACE=openshift-compliance")
+func TestRosaHCPSubscriptionAndNodeProfilesScan(t *testing.T) {
+	if !framework.SkipFrameworkSetup() {
+		t.Skip("requires an OLM Subscription install: set E2E_SKIP_FRAMEWORK_SETUP=true and TEST_OPERATOR_NAMESPACE=openshift-compliance")
 	}
 	f := framework.Global
 
@@ -120,15 +120,15 @@ func Test73945RosaHCPSubscriptionAndNodeProfilesScan(t *testing.T) {
 		catalogNS = "openshift-marketplace"
 	}
 
-	skipReason, err := f.SkipRosa73945Preconditions(catalogSource, catalogNS)
+	skipReason, err := f.SkipRosaPreconditions(catalogSource, catalogNS)
 	if err != nil {
-		t.Fatalf("73945 preconditions: %v", err)
+		t.Fatalf("ROSA HCP preconditions: %v", err)
 	}
 	if skipReason != "" {
 		t.Skip(skipReason)
 	}
 
-	if err := f.InstallComplianceOperatorSubscriptionRosa73945(channel, catalogSource, catalogNS); err != nil {
+	if err := f.InstallComplianceOperatorSubscriptionRosa(channel, catalogSource, catalogNS); err != nil {
 		t.Fatalf("install via Subscription: %v", err)
 	}
 	if err := f.RegisterComplianceResourceSchemes(); err != nil {
@@ -155,7 +155,7 @@ func Test73945RosaHCPSubscriptionAndNodeProfilesScan(t *testing.T) {
 		t.Fatalf("Profile ocp4-cis must not exist on hosted profile set: %v", err)
 	}
 
-	ssbName := framework.GetObjNameFromTest(t) + "-73945"
+	ssbName := framework.GetObjNameFromTest(t)
 	ssb := &compv1alpha1.ScanSettingBinding{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      ssbName,
