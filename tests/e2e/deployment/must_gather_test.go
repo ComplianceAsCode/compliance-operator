@@ -127,12 +127,10 @@ func TestMustGatherImageWorksAsExpected(t *testing.T) {
 	}
 
 	// Verify essential files and directories are present in must-gather output
-	failureCount := verifyMustGatherContents(mustGatherDir, f.OperatorNamespace, t)
-	if failureCount > 0 {
-		t.Fatalf("%d must-gather content verification failures", failureCount)
+	verifyMustGatherContents(mustGatherDir, f.OperatorNamespace, t)
+	if !t.Failed() {
+		log.Printf("Must-gather content verification passed")
 	}
-
-	log.Printf("Must-gather content verification passed")
 }
 
 // getMustGatherImage retrieves the must-gather image to use for the test
@@ -267,24 +265,20 @@ func runOCandGetOutput(args []string) (string, error) {
 	return string(out), nil
 }
 
-// verifyMustGatherContents verifies the expected files and directories are present in the must-gather output
-func verifyMustGatherContents(mustGatherDir, namespace string, t *testing.T) int {
-	failureCount := 0
-
+// verifyMustGatherContents verifies the expected files and directories are present in the must-gather output.
+// It fails the test at the check that fails: right away when there is nothing left to check, otherwise after
+// reporting every missing directory.
+func verifyMustGatherContents(mustGatherDir, namespace string, t *testing.T) {
 	log.Printf("Verifying must-gather contents in %s", mustGatherDir)
 
 	// Check if the directory has subdirectories (must-gather creates a timestamp directory)
 	entries, err := os.ReadDir(mustGatherDir)
 	if err != nil {
-		t.Logf("Failed to read must-gather directory: %v", err)
-		failureCount++
-		return failureCount
+		t.Fatalf("Failed to read must-gather directory: %v", err)
 	}
 
 	if len(entries) == 0 {
-		t.Logf("Must-gather directory is empty")
-		failureCount++
-		return failureCount
+		t.Fatal("Must-gather directory is empty")
 	}
 
 	// must-gather creates a timestamped directory (e.g., must-gather.local.123456)
@@ -299,9 +293,7 @@ func verifyMustGatherContents(mustGatherDir, namespace string, t *testing.T) int
 	}
 
 	if timestampDir == "" {
-		t.Logf("Could not find timestamped must-gather directory")
-		failureCount++
-		return failureCount
+		t.Fatal("Could not find timestamped must-gather directory")
 	}
 
 	// List all directories in timestamped directory for debugging
@@ -321,9 +313,7 @@ func verifyMustGatherContents(mustGatherDir, namespace string, t *testing.T) int
 	// Verify compliance operator namespace directory exists
 	complianceNamespaceDir := fmt.Sprintf("%s/%s", timestampDir, namespace)
 	if _, err := os.Stat(complianceNamespaceDir); os.IsNotExist(err) {
-		t.Logf("namespace directory %s not found at %s", namespace, complianceNamespaceDir)
-		failureCount++
-		return failureCount
+		t.Fatalf("namespace directory %s not found at %s", namespace, complianceNamespaceDir)
 	}
 
 	log.Printf("Found namespace directory: %s", namespace)
@@ -350,8 +340,7 @@ func verifyMustGatherContents(mustGatherDir, namespace string, t *testing.T) int
 	for _, dir := range essentialDirs {
 		dirPath := fmt.Sprintf("%s/%s", openshiftComplianceDir, dir)
 		if _, err := os.Stat(dirPath); os.IsNotExist(err) {
-			t.Logf("Expected directory %s not found in openshift-compliance", dir)
-			failureCount++
+			t.Errorf("Expected directory %s not found in openshift-compliance", dir)
 		} else {
 			log.Printf("Found %s directory in openshift-compliance", dir)
 		}
@@ -378,14 +367,9 @@ func verifyMustGatherContents(mustGatherDir, namespace string, t *testing.T) int
 				missingCRDs = append(missingCRDs, crd)
 			}
 		}
-		t.Logf("ERROR: Not all compliance CRD directories found. Missing: %v", missingCRDs)
-		t.Logf("Found: %d/%d CRD directories", len(foundCRDs), len(complianceCRDs))
-		t.Logf("This indicates the gather script failed to collect CRD data - check gather.logs")
-		log.Printf("ERROR: Missing CRD directories %v - this is a must-gather bug", missingCRDs)
-		failureCount++
+		t.Errorf("Not all compliance CRD directories found (%d/%d), missing %v: the gather script failed to collect CRD data, check gather.logs",
+			len(foundCRDs), len(complianceCRDs), missingCRDs)
 	}
-
-	return failureCount
 }
 
 // searchCRDDirectories searches for CRD directories in multiple locations and returns a map of found CRDs.
