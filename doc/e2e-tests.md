@@ -227,6 +227,12 @@ parsing suites (`make e2e-scan-config`, `make e2e-tailoring`,
 manifest deploy, so they are the ones to run this way. The remediation suite
 refuses the variables: its MachineConfigPool lanes need the manifest deploy.
 
+Pull request CI does not set these variables: its jobs keep deploying the
+operator built from the pull request with the manifests, once per job. The
+variables are for jobs that test an operator from a catalog, such as release
+testing from an index image, and such a job installs what the catalog carries
+rather than a pull request build.
+
 ### Use an operator that is already installed
 
 Set `E2E_SKIP_FRAMEWORK_SETUP=true` and `TEST_OPERATOR_NAMESPACE` to the

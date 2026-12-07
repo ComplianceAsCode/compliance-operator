@@ -122,9 +122,11 @@ func (o OLMInstallOptions) withDefaults(namespace string) OLMInstallOptions {
 // (status.installedCSV) to reach the Succeeded phase and for the Deployments
 // that CSV runs to be available.
 //
-// On error the returned OLMInstallation still names the Subscription it applied
-// and the OperatorGroup it created, so the caller can pass it to
-// UninstallOperator. That also removes a Subscription that existed before.
+// Options that name no CatalogSource are refused before anything is changed,
+// and no OLMInstallation is returned. On any later error the returned
+// OLMInstallation still names the Subscription it applied and the OperatorGroup
+// it created, so the caller can pass it to UninstallOperator. That also removes
+// a Subscription that existed before.
 func (f *Framework) InstallOperatorFromCatalog(opts OLMInstallOptions) (*OLMInstallation, error) {
 	o := opts.withDefaults(f.OperatorNamespace)
 	if o.CatalogSource == "" {
