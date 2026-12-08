@@ -13,7 +13,9 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixes
 
--
+- [ROX-40186](https://redhat.atlassian.net/browse/ROX-40186) The Compliance
+  Operator excludes its metrics ServiceMonitor from user workload monitoring,
+  preventing alerts about rejected monitoring resources.
 
 ### Internal Changes
 

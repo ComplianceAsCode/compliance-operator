@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"reflect"
 	goruntime "runtime"
@@ -163,6 +164,8 @@ var (
 )
 
 const (
+	serviceMonitorUserMonitoringLabel = "openshift.io/user-monitoring"
+
 	defaultScanSettingsName          = "default"
 	defaultAutoApplyScanSettingsName = "default-auto-apply"
 	// Run scan every day at 1am
@@ -770,6 +773,10 @@ func getDefaultRoles(platform PlatformType) []string {
 
 func generateOperatorServiceMonitor(service *v1.Service, namespace string) *monitoring.ServiceMonitor {
 	serviceMonitor := GenerateServiceMonitor(service)
+	// Copy the labels because GenerateServiceMonitor shares them with spec.selector.matchLabels.
+	serviceMonitor.Labels = maps.Clone(serviceMonitor.Labels)
+	serviceMonitor.Labels[serviceMonitorUserMonitoringLabel] = "false"
+
 	m := "metrics." + namespace + ".svc"
 	scheme := monitoring.Scheme("https")
 	for i := range serviceMonitor.Spec.Endpoints {
@@ -803,6 +810,10 @@ func createOrUpdateServiceMonitor(ctx context.Context, mClient *monclientv1.Moni
 		}
 		serviceMonitorCopy := currentServiceMonitor.DeepCopy()
 		serviceMonitorCopy.Spec = serviceMonitor.Spec
+		if serviceMonitorCopy.Labels == nil {
+			serviceMonitorCopy.Labels = make(map[string]string)
+		}
+		serviceMonitorCopy.Labels[serviceMonitorUserMonitoringLabel] = serviceMonitor.Labels[serviceMonitorUserMonitoringLabel]
 		if _, updateErr := mClient.ServiceMonitors(namespace).Update(ctx, serviceMonitorCopy,
 			metav1.UpdateOptions{}); updateErr != nil {
 			return updateErr
