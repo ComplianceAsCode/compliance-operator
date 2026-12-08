@@ -2,6 +2,7 @@ package utils
 
 import (
 	"fmt"
+	"testing"
 
 	compv1alpha1 "github.com/ComplianceAsCode/compliance-operator/pkg/apis/compliance/v1alpha1"
 	"github.com/clarketm/json"
@@ -10,6 +11,7 @@ import (
 	. "github.com/onsi/gomega"
 	mcfgapi "github.com/openshift/api/machineconfiguration"
 	mcfgv1 "github.com/openshift/api/machineconfiguration/v1"
+	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -89,6 +91,64 @@ func checkWithRemediation(id, serviceName string) *ParseResult {
 		Id:           id,
 		CheckResult:  checkService,
 		Remediations: getRemediation(serviceName),
+	}
+}
+
+func TestMixedApplicability(t *testing.T) {
+	type status = compv1alpha1.ComplianceCheckStatus
+	const (
+		pass       = compv1alpha1.CheckResultPass
+		fail       = compv1alpha1.CheckResultFail
+		skip       = compv1alpha1.CheckResultNotApplicable
+		checkError = compv1alpha1.CheckResultError
+		conflict   = compv1alpha1.CheckResultInconsistent
+	)
+	for _, tc := range []struct {
+		name             string
+		statuses         []status
+		want             status
+		varyRemediations bool
+	}{
+		{name: "applicable node first", statuses: []status{pass, skip}, want: pass},
+		{name: "inapplicable node first", statuses: []status{skip, fail, fail}, want: fail},
+		{name: "all nodes inapplicable", statuses: []status{skip, skip}, want: skip},
+		{name: "applicable nodes disagree", statuses: []status{pass, skip, fail}, want: conflict},
+		{name: "applicable node reports an error", statuses: []status{skip, checkError}, want: checkError},
+		{name: "missing first node result", statuses: []status{"", skip, pass}, want: conflict},
+		{name: "missing last node result", statuses: []status{skip, pass, ""}, want: conflict},
+		{name: "different applicable remediations", statuses: []status{fail, skip, fail}, want: checkError, varyRemediations: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const id = "file_groupowner_ovs_conf_db_hugetlbfs"
+			ctx := NewParseResultContext()
+			for i, status := range tc.statuses {
+				source := fmt.Sprintf("node-%d", i)
+				if status == "" {
+					ctx.AddResults(source, nil)
+					continue
+				}
+				service := "ovs.service"
+				if tc.varyRemediations && i == 2 {
+					service = "other.service"
+				}
+				result := checkWithRemediation(id, service)
+				result.CheckResult.Status = status
+				ctx.AddResults(source, []*ParseResult{result})
+			}
+
+			results := ctx.GetConsistentResults()
+			require.Len(t, results, 1)
+			result := results[0]
+			require.Equal(t, tc.want, result.CheckResult.Status)
+			_, markedInconsistent := result.Labels[compv1alpha1.ComplianceCheckInconsistentLabel]
+			require.Equal(t, tc.want == conflict || tc.varyRemediations, markedInconsistent)
+			if !markedInconsistent {
+				require.Empty(t, result.Annotations)
+			}
+			if tc.want != skip {
+				require.Empty(t, result.Remediations)
+			}
+		})
 	}
 }
 

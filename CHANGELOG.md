@@ -14,7 +14,9 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixes
 
--
+- Use the shared result for architecture-specific checks when applicable nodes
+  agree and all other nodes report `NOT-APPLICABLE`
+  ([ROX-40185](https://redhat.atlassian.net/browse/ROX-40185)).
 
 ### Internal Changes
 

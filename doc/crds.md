@@ -710,12 +710,12 @@ Where:
       something not severe enough to be considered error.
 	* **MANUAL**: Which indicates that the check does not have a way to
         automatically assess success or failure and must be checked manually.
-    * **INCONSISTENT**: Which indicates that different nodes report different
-      results.
+    * **INCONSISTENT**: Which indicates that results differ across the nodes
+      in a scan.
 	* **ERROR**: Which indicates that the check ran, but could not complete
       properly.
-	* **NOTAPPLICABLE**: Which indicates that the check didn't run because it is not
-      applicable or not selected.
+	* **NOT-APPLICABLE**: Which indicates that the check didn't run because it is not
+      applicable.
  * **valuesUsed**: a list of settable variables associated with the rule scan result,
   a user can set these variables in a tailored profile.
 
@@ -730,9 +730,14 @@ scan would report that the check passes.
 The `INCONSISTENT` status is specific to the operator and doesn't come from
 the scanner itself. This state is used when one or several nodes differ
 from the rest, which ideally shouldn't happen because the scans should
-be targeting machine pools that should be identical. If an inconsistent
-check is detected, the operator, apart from using the inconsistent state
-does the following:
+be targeting machine pools that should be identical. When every node reports
+a result for a check, the nodes where the check applies determine its status
+if they agree. For example, if a check passes on x86 workers and reports
+`NOT-APPLICABLE` on ARM workers, the check reports `PASS`. If the check is
+inapplicable to every node, it reports `NOT-APPLICABLE`. A missing result can
+still make a check inconsistent.
+
+If an inconsistent check is detected, the operator does the following:
     * Adds the `compliance.openshift.io/inconsistent-check` label so that the
       inconsistent checks can be found easily
     * Tries to find the most common state and outliers from the common state and
@@ -740,11 +745,10 @@ does the following:
       and `compliance.openshift.io/inconsistent-source` annotations.
     * Issues events for the Scan or the Suite
 
-Unless the inconsistency is too big (e.g. one node passing and one skipping
-a run), the operator still tries to create a remediation which should
-allow to apply the remediation and move forward to a compliant state. If a
-remediation is not created automatically, the administrator needs to make
-the nodes consistent first before proceeding.
+For an inconsistent check, the operator can create a remediation when all
+reported results are `PASS`, `FAIL`, or `INFO` and their remediations agree.
+The operator skips creating a remediation for mixed applicability because a
+remediation can target the whole machine config pool.
 
 You can get all the check results from a suite by using the label 
 `compliance.openshift.io/suite`
