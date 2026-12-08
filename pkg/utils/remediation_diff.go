@@ -55,6 +55,7 @@ func deepCopyRemediations(inrems []*compv1alpha1.ComplianceRemediation) []*compv
 type ParseResultContext struct {
 	consistent   map[string]*ParseResultContextItem
 	inconsistent map[string][]*ParseResultContextItem
+	nodeCount    int
 }
 
 func NewParseResultContext() *ParseResultContext {
@@ -74,8 +75,9 @@ func (prCtx *ParseResultContext) AddResults(source string, parsedResList []*Pars
 		return
 	}
 
+	prCtx.nodeCount++
 	// Treat the first batch of results as consistent
-	if len(prCtx.inconsistent) == 0 && len(prCtx.consistent) == 0 {
+	if prCtx.nodeCount == 1 {
 		prCtx.addConsistentResults(source, parsedResList)
 	} else {
 		prCtx.addParsedResults(source, parsedResList)
@@ -152,7 +154,7 @@ func (prCtx *ParseResultContext) reconcileInconsistentResults() {
 			continue
 		}
 
-		reconciled := reconcileInconsistentResult(inconsistentResultList)
+		reconciled := reconcileInconsistentResult(inconsistentResultList, prCtx.nodeCount)
 		if _, ok := prCtx.consistent[id]; ok {
 			reconciled.Remediations = nil
 			reconciled.CheckResult.Status = compv1alpha1.CheckResultError
@@ -174,13 +176,18 @@ func (prCtx *ParseResultContext) GetConsistentResults() []*ParseResultContextIte
 	return consistentList
 }
 
-func reconcileInconsistentResult(inconsistent []*ParseResultContextItem) *ParseResultContextItem {
-	var createRemediations bool
-
-	if len(inconsistent) < 0 {
-		return nil
+func reconcileInconsistentResult(inconsistent []*ParseResultContextItem, nodeCount int) *ParseResultContextItem {
+	if applicable := consistentApplicableResult(inconsistent, nodeCount); applicable != nil {
+		// A remediation can target the whole machine config pool, including nodes where the rule does not apply.
+		return &ParseResultContextItem{
+			ParseResult: ParseResult{
+				Id:          applicable.Id,
+				CheckResult: applicable.CheckResult.DeepCopy(),
+			},
+		}
 	}
 
+	var createRemediations bool
 	pr := ParseResultContextItem{
 		ParseResult: ParseResult{
 			Id:           inconsistent[0].Id,
@@ -206,6 +213,32 @@ func reconcileInconsistentResult(inconsistent []*ParseResultContextItem) *ParseR
 	pr.Labels[compv1alpha1.ComplianceCheckInconsistentLabel] = ""
 
 	return &pr
+}
+
+// consistentApplicableResult finds a common applicable result when all nodes reported the rule
+// and at least one explicitly reported that it did not apply.
+func consistentApplicableResult(results []*ParseResultContextItem, nodeCount int) *ParseResultContextItem {
+	var applicable *ParseResultContextItem
+	var reportedNodes int
+	var hasInapplicableNode bool
+	for _, result := range results {
+		reportedNodes += len(result.sources)
+		if result.CheckResult.Status == compv1alpha1.CheckResultNotApplicable {
+			hasInapplicableNode = true
+			continue
+		}
+		if applicable == nil {
+			applicable = result
+			continue
+		}
+		if !diffChecks(applicable.CheckResult, result.CheckResult) || !diffRemediations(applicable.Remediations, result.Remediations) {
+			return nil
+		}
+	}
+	if reportedNodes != nodeCount || !hasInapplicableNode {
+		return nil
+	}
+	return applicable
 }
 
 func differsExceptStatus(inconsistent []*ParseResultContextItem) (bool, string) {

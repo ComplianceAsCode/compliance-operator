@@ -17,6 +17,6 @@ github.com/ComplianceAsCode/compliance-operator/pkg/controller/scansettingbindin
 github.com/ComplianceAsCode/compliance-operator/pkg/controller/tailoredprofile	59.5
 github.com/ComplianceAsCode/compliance-operator/pkg/profileparser	78.2
 github.com/ComplianceAsCode/compliance-operator/pkg/tlsconfig	100.0
-github.com/ComplianceAsCode/compliance-operator/pkg/utils	67.5
+github.com/ComplianceAsCode/compliance-operator/pkg/utils	68.2
 github.com/ComplianceAsCode/compliance-operator/pkg/utils/celvalidation	100.0
 github.com/ComplianceAsCode/compliance-operator/pkg/xccdf	50.0
