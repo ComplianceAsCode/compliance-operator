@@ -4,13 +4,13 @@ lockfileVendor: redhat
 arches:
 - arch: aarch64
   packages:
-  - url: https://cdn.redhat.com/content/dist/layered/rhel9/aarch64/rhocp/4.20/os/Packages/o/openshift-clients-4.20.0-202610221619.p2.gef515cf.assembly.stream.el9.aarch64.rpm
+  - url: https://cdn.redhat.com/content/dist/layered/rhel9/aarch64/rhocp/4.20/os/Packages/o/openshift-clients-4.20.0-202611180026.p2.gef515cf.assembly.stream.el9.aarch64.rpm
     repoid: rhocp-4.20-for-rhel-9-aarch64-rpms
-    size: 27653961
-    checksum: sha256:2e6d4a22a6f404ee7f717f64c0c3eb7d7385f7463f008cb8cf5f9c63bf4ccc10
+    size: 27651208
+    checksum: sha256:427d8a2f322e0716c8c57c2058eec3f47332611859a5c3fd270fe8f85855d433
     name: openshift-clients
-    evr: 4.20.0-202610221619.p2.gef515cf.assembly.stream.el9
-    sourcerpm: openshift-clients-4.20.0-202610221619.p2.gef515cf.assembly.stream.el9.src.rpm
+    evr: 4.20.0-202611180026.p2.gef515cf.assembly.stream.el9
+    sourcerpm: openshift-clients-4.20.0-202611180026.p2.gef515cf.assembly.stream.el9.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/os/Packages/b/bash-completion-2.11-5.el9.noarch.rpm
     repoid: rhel-9-for-aarch64-baseos-rpms
     size: 469639
@@ -18,13 +18,13 @@ arches:
     name: bash-completion
     evr: 1:2.11-5.el9
     sourcerpm: bash-completion-2.11-5.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/os/Packages/j/jq-1.6-19.el9_8.2.aarch64.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/os/Packages/j/jq-1.6-21.el9_9.aarch64.rpm
     repoid: rhel-9-for-aarch64-baseos-rpms
-    size: 191195
-    checksum: sha256:633aaf3e87b19d4a591bd9f47cd81fde8ec49629d3f58932addfc8a134b7949d
+    size: 191163
+    checksum: sha256:170ca96c06f214a31b8f40faa89198680f70cc68a5f30c2980d40cb5c069ce37
     name: jq
-    evr: 1.6-19.el9_8.2
-    sourcerpm: jq-1.6-19.el9_8.2.src.rpm
+    evr: 1.6-21.el9_9
+    sourcerpm: jq-1.6-21.el9_9.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/os/Packages/l/libpkgconf-1.7.3-10.el9.aarch64.rpm
     repoid: rhel-9-for-aarch64-baseos-rpms
     size: 38310
@@ -60,13 +60,13 @@ arches:
     name: pkgconf-pkg-config
     evr: 1.7.3-10.el9
     sourcerpm: pkgconf-1.7.3-10.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/os/Packages/r/rsync-3.2.7-1.el9_8.aarch64.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/os/Packages/r/rsync-3.2.7-4.el9_9.aarch64.rpm
     repoid: rhel-9-for-aarch64-baseos-rpms
-    size: 466719
-    checksum: sha256:77ba6761d7316c4842a350af8bb3da69941634f9253bcbbfeaa7f79237b78261
+    size: 469934
+    checksum: sha256:7f644bf8657ba515bc46e768108fd1fbbc998d183283068e89b3ea8567765b02
     name: rsync
-    evr: 3.2.7-1.el9_8
-    sourcerpm: rsync-3.2.7-1.el9_8.src.rpm
+    evr: 3.2.7-4.el9_9
+    sourcerpm: rsync-3.2.7-4.el9_9.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/os/Packages/t/tar-1.34-13.el9_8.aarch64.rpm
     repoid: rhel-9-for-aarch64-baseos-rpms
     size: 909271
@@ -75,24 +75,24 @@ arches:
     evr: 2:1.34-13.el9_8
     sourcerpm: tar-1.34-13.el9_8.src.rpm
   source:
-  - url: https://cdn.redhat.com/content/dist/layered/rhel9/aarch64/rhocp/4.20/source/SRPMS/Packages/o/openshift-clients-4.20.0-202610221619.p2.gef515cf.assembly.stream.el9.src.rpm
+  - url: https://cdn.redhat.com/content/dist/layered/rhel9/aarch64/rhocp/4.20/source/SRPMS/Packages/o/openshift-clients-4.20.0-202611180026.p2.gef515cf.assembly.stream.el9.src.rpm
     repoid: rhocp-4.20-for-rhel-9-aarch64-source-rpms
-    size: 17019272
-    checksum: sha256:bf08664b4fabdd67fd491e603af5e58bd9d1d3e5d91a249c3ec8fffec0cc4f98
+    size: 17026957
+    checksum: sha256:5abb5a84a45e87be77e4146c282fa61d2701375ab6c03d10bf5999d6c96e2172
     name: openshift-clients
-    evr: 4.20.0-202610221619.p2.gef515cf.assembly.stream.el9
+    evr: 4.20.0-202611180026.p2.gef515cf.assembly.stream.el9
   - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/source/SRPMS/Packages/b/bash-completion-2.11-5.el9.src.rpm
     repoid: rhel-9-for-aarch64-baseos-source-rpms
     size: 323037
     checksum: sha256:e1da4ec276292a64279e9a62ae93a98295fb7be131618cc6ca48b053d0da8ca9
     name: bash-completion
     evr: 1:2.11-5.el9
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/source/SRPMS/Packages/j/jq-1.6-19.el9_8.2.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/source/SRPMS/Packages/j/jq-1.6-21.el9_9.src.rpm
     repoid: rhel-9-for-aarch64-baseos-source-rpms
-    size: 1512470
-    checksum: sha256:abe953ef93fb49db17177190dc0698ab649f18a0bfaef4bb0ef0cd94644d1ec3
+    size: 1512457
+    checksum: sha256:08ccbf4c45f04e3062a25f6aa06c0591efeb795f6fc967e1374480c886a6466f
     name: jq
-    evr: 1.6-19.el9_8.2
+    evr: 1.6-21.el9_9
   - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/source/SRPMS/Packages/o/oniguruma-6.9.6-1.el9.6.src.rpm
     repoid: rhel-9-for-aarch64-baseos-source-rpms
     size: 935874
@@ -105,12 +105,12 @@ arches:
     checksum: sha256:4d53718592b298ca7c49665b1f4e7bd32dcb42cad15c89345585da9f20d4fcae
     name: pkgconf
     evr: 1.7.3-10.el9
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/source/SRPMS/Packages/r/rsync-3.2.7-1.el9_8.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/source/SRPMS/Packages/r/rsync-3.2.7-4.el9_9.src.rpm
     repoid: rhel-9-for-aarch64-baseos-source-rpms
-    size: 1594371
-    checksum: sha256:f0ea5966a6b8652c2116d84d6cde915ffec6455104c3aa12f2017dc28dc4c022
+    size: 1613295
+    checksum: sha256:87951b53e35a30c89120f37f5c390c15b4a2ebda246d34b25ba757a123968d0c
     name: rsync
-    evr: 3.2.7-1.el9_8
+    evr: 3.2.7-4.el9_9
   - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/source/SRPMS/Packages/t/tar-1.34-13.el9_8.src.rpm
     repoid: rhel-9-for-aarch64-baseos-source-rpms
     size: 2312101
@@ -120,13 +120,13 @@ arches:
   module_metadata: []
 - arch: ppc64le
   packages:
-  - url: https://cdn.redhat.com/content/dist/layered/rhel9/ppc64le/rhocp/4.20/os/Packages/o/openshift-clients-4.20.0-202610221619.p2.gef515cf.assembly.stream.el9.ppc64le.rpm
+  - url: https://cdn.redhat.com/content/dist/layered/rhel9/ppc64le/rhocp/4.20/os/Packages/o/openshift-clients-4.20.0-202611180026.p2.gef515cf.assembly.stream.el9.ppc64le.rpm
     repoid: rhocp-4.20-for-rhel-9-ppc64le-rpms
-    size: 27430699
-    checksum: sha256:665298137ddc7cab3ceb33015dec6bc92a08b4fe1ae12c2d67f65cc726e57578
+    size: 27450665
+    checksum: sha256:54cbf771130598a676218c92c21d70892f3375ecb63c1cbfc411de806c56620f
     name: openshift-clients
-    evr: 4.20.0-202610221619.p2.gef515cf.assembly.stream.el9
-    sourcerpm: openshift-clients-4.20.0-202610221619.p2.gef515cf.assembly.stream.el9.src.rpm
+    evr: 4.20.0-202611180026.p2.gef515cf.assembly.stream.el9
+    sourcerpm: openshift-clients-4.20.0-202611180026.p2.gef515cf.assembly.stream.el9.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/os/Packages/b/bash-completion-2.11-5.el9.noarch.rpm
     repoid: rhel-9-for-ppc64le-baseos-rpms
     size: 469639
@@ -134,13 +134,13 @@ arches:
     name: bash-completion
     evr: 1:2.11-5.el9
     sourcerpm: bash-completion-2.11-5.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/os/Packages/j/jq-1.6-19.el9_8.2.ppc64le.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/os/Packages/j/jq-1.6-21.el9_9.ppc64le.rpm
     repoid: rhel-9-for-ppc64le-baseos-rpms
-    size: 210467
-    checksum: sha256:bd22f9b12aaae090e7d6d6a94eae6cd2a0de75b1f983696066b5c8691075012e
+    size: 210520
+    checksum: sha256:44f6b3f630fface3324f98045effbcc2d27dd6a362c375b9431bc09707474dc3
     name: jq
-    evr: 1.6-19.el9_8.2
-    sourcerpm: jq-1.6-19.el9_8.2.src.rpm
+    evr: 1.6-21.el9_9
+    sourcerpm: jq-1.6-21.el9_9.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/os/Packages/l/libpkgconf-1.7.3-10.el9.ppc64le.rpm
     repoid: rhel-9-for-ppc64le-baseos-rpms
     size: 42712
@@ -176,13 +176,13 @@ arches:
     name: pkgconf-pkg-config
     evr: 1.7.3-10.el9
     sourcerpm: pkgconf-1.7.3-10.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/os/Packages/r/rsync-3.2.7-1.el9_8.ppc64le.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/os/Packages/r/rsync-3.2.7-4.el9_9.ppc64le.rpm
     repoid: rhel-9-for-ppc64le-baseos-rpms
-    size: 504206
-    checksum: sha256:648e155885558ac146bf39be88b3dbbf5452250872c8873a792ddfc608c7661d
+    size: 506754
+    checksum: sha256:a36d4395ba60c0ac817c5ad790fb768671b1c9adc01932bab8f4f3a087fac151
     name: rsync
-    evr: 3.2.7-1.el9_8
-    sourcerpm: rsync-3.2.7-1.el9_8.src.rpm
+    evr: 3.2.7-4.el9_9
+    sourcerpm: rsync-3.2.7-4.el9_9.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/os/Packages/t/tar-1.34-13.el9_8.ppc64le.rpm
     repoid: rhel-9-for-ppc64le-baseos-rpms
     size: 947907
@@ -191,24 +191,24 @@ arches:
     evr: 2:1.34-13.el9_8
     sourcerpm: tar-1.34-13.el9_8.src.rpm
   source:
-  - url: https://cdn.redhat.com/content/dist/layered/rhel9/ppc64le/rhocp/4.20/source/SRPMS/Packages/o/openshift-clients-4.20.0-202610221619.p2.gef515cf.assembly.stream.el9.src.rpm
+  - url: https://cdn.redhat.com/content/dist/layered/rhel9/ppc64le/rhocp/4.20/source/SRPMS/Packages/o/openshift-clients-4.20.0-202611180026.p2.gef515cf.assembly.stream.el9.src.rpm
     repoid: rhocp-4.20-for-rhel-9-ppc64le-source-rpms
-    size: 17019272
-    checksum: sha256:bf08664b4fabdd67fd491e603af5e58bd9d1d3e5d91a249c3ec8fffec0cc4f98
+    size: 17026957
+    checksum: sha256:5abb5a84a45e87be77e4146c282fa61d2701375ab6c03d10bf5999d6c96e2172
     name: openshift-clients
-    evr: 4.20.0-202610221619.p2.gef515cf.assembly.stream.el9
+    evr: 4.20.0-202611180026.p2.gef515cf.assembly.stream.el9
   - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/source/SRPMS/Packages/b/bash-completion-2.11-5.el9.src.rpm
     repoid: rhel-9-for-ppc64le-baseos-source-rpms
     size: 323037
     checksum: sha256:e1da4ec276292a64279e9a62ae93a98295fb7be131618cc6ca48b053d0da8ca9
     name: bash-completion
     evr: 1:2.11-5.el9
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/source/SRPMS/Packages/j/jq-1.6-19.el9_8.2.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/source/SRPMS/Packages/j/jq-1.6-21.el9_9.src.rpm
     repoid: rhel-9-for-ppc64le-baseos-source-rpms
-    size: 1512470
-    checksum: sha256:abe953ef93fb49db17177190dc0698ab649f18a0bfaef4bb0ef0cd94644d1ec3
+    size: 1512457
+    checksum: sha256:08ccbf4c45f04e3062a25f6aa06c0591efeb795f6fc967e1374480c886a6466f
     name: jq
-    evr: 1.6-19.el9_8.2
+    evr: 1.6-21.el9_9
   - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/source/SRPMS/Packages/o/oniguruma-6.9.6-1.el9.6.src.rpm
     repoid: rhel-9-for-ppc64le-baseos-source-rpms
     size: 935874
@@ -221,12 +221,12 @@ arches:
     checksum: sha256:4d53718592b298ca7c49665b1f4e7bd32dcb42cad15c89345585da9f20d4fcae
     name: pkgconf
     evr: 1.7.3-10.el9
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/source/SRPMS/Packages/r/rsync-3.2.7-1.el9_8.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/source/SRPMS/Packages/r/rsync-3.2.7-4.el9_9.src.rpm
     repoid: rhel-9-for-ppc64le-baseos-source-rpms
-    size: 1594371
-    checksum: sha256:f0ea5966a6b8652c2116d84d6cde915ffec6455104c3aa12f2017dc28dc4c022
+    size: 1613295
+    checksum: sha256:87951b53e35a30c89120f37f5c390c15b4a2ebda246d34b25ba757a123968d0c
     name: rsync
-    evr: 3.2.7-1.el9_8
+    evr: 3.2.7-4.el9_9
   - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/source/SRPMS/Packages/t/tar-1.34-13.el9_8.src.rpm
     repoid: rhel-9-for-ppc64le-baseos-source-rpms
     size: 2312101
@@ -236,13 +236,13 @@ arches:
   module_metadata: []
 - arch: s390x
   packages:
-  - url: https://cdn.redhat.com/content/dist/layered/rhel9/s390x/rhocp/4.20/os/Packages/o/openshift-clients-4.20.0-202610221619.p2.gef515cf.assembly.stream.el9.s390x.rpm
+  - url: https://cdn.redhat.com/content/dist/layered/rhel9/s390x/rhocp/4.20/os/Packages/o/openshift-clients-4.20.0-202611180026.p2.gef515cf.assembly.stream.el9.s390x.rpm
     repoid: rhocp-4.20-for-rhel-9-s390x-rpms
-    size: 29054706
-    checksum: sha256:d985cebe15dcef4d6f9c776109d7bc4dbdd1580205fde7b7f65d215c539f86af
+    size: 28969912
+    checksum: sha256:5975f2e4648564c6fa9331a418cb25f76f3c90605e527712e3e1e39a295e4e41
     name: openshift-clients
-    evr: 4.20.0-202610221619.p2.gef515cf.assembly.stream.el9
-    sourcerpm: openshift-clients-4.20.0-202610221619.p2.gef515cf.assembly.stream.el9.src.rpm
+    evr: 4.20.0-202611180026.p2.gef515cf.assembly.stream.el9
+    sourcerpm: openshift-clients-4.20.0-202611180026.p2.gef515cf.assembly.stream.el9.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/os/Packages/b/bash-completion-2.11-5.el9.noarch.rpm
     repoid: rhel-9-for-s390x-baseos-rpms
     size: 469639
@@ -250,13 +250,13 @@ arches:
     name: bash-completion
     evr: 1:2.11-5.el9
     sourcerpm: bash-completion-2.11-5.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/os/Packages/j/jq-1.6-19.el9_8.2.s390x.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/os/Packages/j/jq-1.6-21.el9_9.s390x.rpm
     repoid: rhel-9-for-s390x-baseos-rpms
-    size: 206781
-    checksum: sha256:0d4d0ea445c687665a70906d2ed4c5e959fc8cd82f7e961d19317881ce26851e
+    size: 206791
+    checksum: sha256:efa420bc2e21731b8485becc4e3e75ab617b43c9d8b9f3af56657c313a6fa4df
     name: jq
-    evr: 1.6-19.el9_8.2
-    sourcerpm: jq-1.6-19.el9_8.2.src.rpm
+    evr: 1.6-21.el9_9
+    sourcerpm: jq-1.6-21.el9_9.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/os/Packages/l/libpkgconf-1.7.3-10.el9.s390x.rpm
     repoid: rhel-9-for-s390x-baseos-rpms
     size: 37876
@@ -292,13 +292,13 @@ arches:
     name: pkgconf-pkg-config
     evr: 1.7.3-10.el9
     sourcerpm: pkgconf-1.7.3-10.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/os/Packages/r/rsync-3.2.7-1.el9_8.s390x.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/os/Packages/r/rsync-3.2.7-4.el9_9.s390x.rpm
     repoid: rhel-9-for-s390x-baseos-rpms
-    size: 468933
-    checksum: sha256:5666c3cc2a29acf85fd08def01235419b4fa461228669168eeda12a1dd0073a9
+    size: 471870
+    checksum: sha256:f4f19af2d1beb35b3f8e31b03b6949486e4637e4e97a8782932598115ec6d812
     name: rsync
-    evr: 3.2.7-1.el9_8
-    sourcerpm: rsync-3.2.7-1.el9_8.src.rpm
+    evr: 3.2.7-4.el9_9
+    sourcerpm: rsync-3.2.7-4.el9_9.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/os/Packages/t/tar-1.34-13.el9_8.s390x.rpm
     repoid: rhel-9-for-s390x-baseos-rpms
     size: 910326
@@ -307,24 +307,24 @@ arches:
     evr: 2:1.34-13.el9_8
     sourcerpm: tar-1.34-13.el9_8.src.rpm
   source:
-  - url: https://cdn.redhat.com/content/dist/layered/rhel9/s390x/rhocp/4.20/source/SRPMS/Packages/o/openshift-clients-4.20.0-202610221619.p2.gef515cf.assembly.stream.el9.src.rpm
+  - url: https://cdn.redhat.com/content/dist/layered/rhel9/s390x/rhocp/4.20/source/SRPMS/Packages/o/openshift-clients-4.20.0-202611180026.p2.gef515cf.assembly.stream.el9.src.rpm
     repoid: rhocp-4.20-for-rhel-9-s390x-source-rpms
-    size: 17019272
-    checksum: sha256:bf08664b4fabdd67fd491e603af5e58bd9d1d3e5d91a249c3ec8fffec0cc4f98
+    size: 17026957
+    checksum: sha256:5abb5a84a45e87be77e4146c282fa61d2701375ab6c03d10bf5999d6c96e2172
     name: openshift-clients
-    evr: 4.20.0-202610221619.p2.gef515cf.assembly.stream.el9
+    evr: 4.20.0-202611180026.p2.gef515cf.assembly.stream.el9
   - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/source/SRPMS/Packages/b/bash-completion-2.11-5.el9.src.rpm
     repoid: rhel-9-for-s390x-baseos-source-rpms
     size: 323037
     checksum: sha256:e1da4ec276292a64279e9a62ae93a98295fb7be131618cc6ca48b053d0da8ca9
     name: bash-completion
     evr: 1:2.11-5.el9
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/source/SRPMS/Packages/j/jq-1.6-19.el9_8.2.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/source/SRPMS/Packages/j/jq-1.6-21.el9_9.src.rpm
     repoid: rhel-9-for-s390x-baseos-source-rpms
-    size: 1512470
-    checksum: sha256:abe953ef93fb49db17177190dc0698ab649f18a0bfaef4bb0ef0cd94644d1ec3
+    size: 1512457
+    checksum: sha256:08ccbf4c45f04e3062a25f6aa06c0591efeb795f6fc967e1374480c886a6466f
     name: jq
-    evr: 1.6-19.el9_8.2
+    evr: 1.6-21.el9_9
   - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/source/SRPMS/Packages/o/oniguruma-6.9.6-1.el9.6.src.rpm
     repoid: rhel-9-for-s390x-baseos-source-rpms
     size: 935874
@@ -337,12 +337,12 @@ arches:
     checksum: sha256:4d53718592b298ca7c49665b1f4e7bd32dcb42cad15c89345585da9f20d4fcae
     name: pkgconf
     evr: 1.7.3-10.el9
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/source/SRPMS/Packages/r/rsync-3.2.7-1.el9_8.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/source/SRPMS/Packages/r/rsync-3.2.7-4.el9_9.src.rpm
     repoid: rhel-9-for-s390x-baseos-source-rpms
-    size: 1594371
-    checksum: sha256:f0ea5966a6b8652c2116d84d6cde915ffec6455104c3aa12f2017dc28dc4c022
+    size: 1613295
+    checksum: sha256:87951b53e35a30c89120f37f5c390c15b4a2ebda246d34b25ba757a123968d0c
     name: rsync
-    evr: 3.2.7-1.el9_8
+    evr: 3.2.7-4.el9_9
   - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/source/SRPMS/Packages/t/tar-1.34-13.el9_8.src.rpm
     repoid: rhel-9-for-s390x-baseos-source-rpms
     size: 2312101
@@ -352,13 +352,13 @@ arches:
   module_metadata: []
 - arch: x86_64
   packages:
-  - url: https://cdn.redhat.com/content/dist/layered/rhel9/x86_64/rhocp/4.20/os/Packages/o/openshift-clients-4.20.0-202610221619.p2.gef515cf.assembly.stream.el9.x86_64.rpm
+  - url: https://cdn.redhat.com/content/dist/layered/rhel9/x86_64/rhocp/4.20/os/Packages/o/openshift-clients-4.20.0-202611180026.p2.gef515cf.assembly.stream.el9.x86_64.rpm
     repoid: rhocp-4.20-for-rhel-9-x86_64-rpms
-    size: 30528597
-    checksum: sha256:f45a43a0b62a31ff5d7594637b562ed4f98404379e2df523f0d933c34573d8f8
+    size: 30543680
+    checksum: sha256:2b7c0d1c9e5d0cbb7329db05bcdccdf9f53295feb7bb41f23c6d8e438eb4c97e
     name: openshift-clients
-    evr: 4.20.0-202610221619.p2.gef515cf.assembly.stream.el9
-    sourcerpm: openshift-clients-4.20.0-202610221619.p2.gef515cf.assembly.stream.el9.src.rpm
+    evr: 4.20.0-202611180026.p2.gef515cf.assembly.stream.el9
+    sourcerpm: openshift-clients-4.20.0-202611180026.p2.gef515cf.assembly.stream.el9.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/os/Packages/b/bash-completion-2.11-5.el9.noarch.rpm
     repoid: rhel-9-for-x86_64-baseos-rpms
     size: 469639
@@ -366,13 +366,13 @@ arches:
     name: bash-completion
     evr: 1:2.11-5.el9
     sourcerpm: bash-completion-2.11-5.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/os/Packages/j/jq-1.6-19.el9_8.2.x86_64.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/os/Packages/j/jq-1.6-21.el9_9.x86_64.rpm
     repoid: rhel-9-for-x86_64-baseos-rpms
-    size: 197453
-    checksum: sha256:9793a39a4746a09ba89c3d9ccc70150ac6c878286deee26d7e3aabede4666417
+    size: 197415
+    checksum: sha256:bbf3a251f6bae8fe8d73e6e4136ffac09dedbc24c2354c8f869d5d6576024f3f
     name: jq
-    evr: 1.6-19.el9_8.2
-    sourcerpm: jq-1.6-19.el9_8.2.src.rpm
+    evr: 1.6-21.el9_9
+    sourcerpm: jq-1.6-21.el9_9.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/os/Packages/l/libpkgconf-1.7.3-10.el9.x86_64.rpm
     repoid: rhel-9-for-x86_64-baseos-rpms
     size: 38387
@@ -408,13 +408,13 @@ arches:
     name: pkgconf-pkg-config
     evr: 1.7.3-10.el9
     sourcerpm: pkgconf-1.7.3-10.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/os/Packages/r/rsync-3.2.7-1.el9_8.x86_64.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/os/Packages/r/rsync-3.2.7-4.el9_9.x86_64.rpm
     repoid: rhel-9-for-x86_64-baseos-rpms
-    size: 471331
-    checksum: sha256:c56921bb5c0304fc0e9b7bb8ea1b95cc66a789d2e8c0d1f1ec078433cac4c78f
+    size: 474460
+    checksum: sha256:8ebc873a8f6b35e700305e8b8ddfee032c69c5d88dd7b38db0de30fabfc62418
     name: rsync
-    evr: 3.2.7-1.el9_8
-    sourcerpm: rsync-3.2.7-1.el9_8.src.rpm
+    evr: 3.2.7-4.el9_9
+    sourcerpm: rsync-3.2.7-4.el9_9.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/os/Packages/t/tar-1.34-13.el9_8.x86_64.rpm
     repoid: rhel-9-for-x86_64-baseos-rpms
     size: 914200
@@ -423,24 +423,24 @@ arches:
     evr: 2:1.34-13.el9_8
     sourcerpm: tar-1.34-13.el9_8.src.rpm
   source:
-  - url: https://cdn.redhat.com/content/dist/layered/rhel9/x86_64/rhocp/4.20/source/SRPMS/Packages/o/openshift-clients-4.20.0-202610221619.p2.gef515cf.assembly.stream.el9.src.rpm
+  - url: https://cdn.redhat.com/content/dist/layered/rhel9/x86_64/rhocp/4.20/source/SRPMS/Packages/o/openshift-clients-4.20.0-202611180026.p2.gef515cf.assembly.stream.el9.src.rpm
     repoid: rhocp-4.20-for-rhel-9-x86_64-source-rpms
-    size: 17019272
-    checksum: sha256:bf08664b4fabdd67fd491e603af5e58bd9d1d3e5d91a249c3ec8fffec0cc4f98
+    size: 17026957
+    checksum: sha256:5abb5a84a45e87be77e4146c282fa61d2701375ab6c03d10bf5999d6c96e2172
     name: openshift-clients
-    evr: 4.20.0-202610221619.p2.gef515cf.assembly.stream.el9
+    evr: 4.20.0-202611180026.p2.gef515cf.assembly.stream.el9
   - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/source/SRPMS/Packages/b/bash-completion-2.11-5.el9.src.rpm
     repoid: rhel-9-for-x86_64-baseos-source-rpms
     size: 323037
     checksum: sha256:e1da4ec276292a64279e9a62ae93a98295fb7be131618cc6ca48b053d0da8ca9
     name: bash-completion
     evr: 1:2.11-5.el9
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/source/SRPMS/Packages/j/jq-1.6-19.el9_8.2.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/source/SRPMS/Packages/j/jq-1.6-21.el9_9.src.rpm
     repoid: rhel-9-for-x86_64-baseos-source-rpms
-    size: 1512470
-    checksum: sha256:abe953ef93fb49db17177190dc0698ab649f18a0bfaef4bb0ef0cd94644d1ec3
+    size: 1512457
+    checksum: sha256:08ccbf4c45f04e3062a25f6aa06c0591efeb795f6fc967e1374480c886a6466f
     name: jq
-    evr: 1.6-19.el9_8.2
+    evr: 1.6-21.el9_9
   - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/source/SRPMS/Packages/o/oniguruma-6.9.6-1.el9.6.src.rpm
     repoid: rhel-9-for-x86_64-baseos-source-rpms
     size: 935874
@@ -453,12 +453,12 @@ arches:
     checksum: sha256:4d53718592b298ca7c49665b1f4e7bd32dcb42cad15c89345585da9f20d4fcae
     name: pkgconf
     evr: 1.7.3-10.el9
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/source/SRPMS/Packages/r/rsync-3.2.7-1.el9_8.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/source/SRPMS/Packages/r/rsync-3.2.7-4.el9_9.src.rpm
     repoid: rhel-9-for-x86_64-baseos-source-rpms
-    size: 1594371
-    checksum: sha256:f0ea5966a6b8652c2116d84d6cde915ffec6455104c3aa12f2017dc28dc4c022
+    size: 1613295
+    checksum: sha256:87951b53e35a30c89120f37f5c390c15b4a2ebda246d34b25ba757a123968d0c
     name: rsync
-    evr: 3.2.7-1.el9_8
+    evr: 3.2.7-4.el9_9
   - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/source/SRPMS/Packages/t/tar-1.34-13.el9_8.src.rpm
     repoid: rhel-9-for-x86_64-baseos-source-rpms
     size: 2312101
