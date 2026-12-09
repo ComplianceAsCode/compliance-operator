@@ -16,7 +16,7 @@ import (
 var (
 	konfluxOperatorPullSpec = "quay.io/redhat-user-workloads/ocp-isc-tenant/compliance-operator-release@sha256:98e33bf355eacc520298c82435c4e3004c8a003d77b5196b8198db00314695e8"
 
-	konfluxContentPullSpec = "quay.io/redhat-user-workloads/ocp-isc-tenant/compliance-operator-content-release@sha256:559587b965a83baa370c8e120499319b0494ce83c29836462321c7b4b17a1af8"
+	konfluxContentPullSpec = "quay.io/redhat-user-workloads/ocp-isc-tenant/compliance-operator-content-release@sha256:8e37d6fb0ba082f439e97892060445f1afe80de001772b336ddb95f678e57f62"
 
 	konfluxOpenscapPullSpec = "quay.io/redhat-user-workloads/ocp-isc-tenant/compliance-operator-openscap-release@sha256:13f478d04b5ceba684cae99aea0b8df80db63c26a0ea84e5d138e45bb0d5fa7d"
 
