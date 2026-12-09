@@ -20,7 +20,7 @@ var (
 
 	konfluxOpenscapPullSpec = "quay.io/redhat-user-workloads/ocp-isc-tenant/compliance-operator-openscap-release@sha256:97e2c5034199be1c96ccacf97648bd84dfc7b21a3dc2074e00a10ece28af54c6"
 
-	konfluxMustGatherPullSpec = "quay.io/redhat-user-workloads/ocp-isc-tenant/compliance-operator-must-gather-release@sha256:92f615918b8200fbfc81ceab231be966c8d764a525d1384b571e3f4e1a250ca0"
+	konfluxMustGatherPullSpec = "quay.io/redhat-user-workloads/ocp-isc-tenant/compliance-operator-must-gather-release@sha256:675995fc4425af8bc54dab1f9c398c0074eec50c52976cb1ba3c2061168a819f"
 )
 
 func readCSV(csvFilename string, csv *map[string]interface{}) {
