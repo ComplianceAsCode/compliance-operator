@@ -225,7 +225,10 @@ on its command line or in the environment. The scan-config, tailoring and
 parsing suites (`make e2e-scan-config`, `make e2e-tailoring`,
 `make e2e-parsing` and the `-critical` variants) need nothing else from a
 manifest deploy, so they are the ones to run this way. The remediation suite
-refuses the variables: its MachineConfigPool lanes need the manifest deploy.
+refuses the variables for now: its MachineConfigPool lanes need the operator
+on nodes the tests don't reboot, and `SetUp` arranges that by editing the
+Deployment in the manifests. An OLM install would have to do it through the
+Subscription, which is left for a follow-up.
 
 Pull request CI does not set these variables: its jobs keep deploying the
 operator built from the pull request with the manifests, once per job. The
@@ -305,7 +308,7 @@ and ScanSettings and turns on `debug` in the default ScanSettings. `SetUp`
 checks `E2E_OLM_SOURCE` before it changes anything, and if the install fails
 it uninstalls through the Subscription, as `TearDown` would, before it fails.
 
-`TearDown` removes what it removes after a manifest deploy, except that it
+`TearDown` cleans up the same way as after a manifest deploy, except that it
 uninstalls the operator through OLM instead of deleting the manifests: it
 deletes the default ProfileBundles, the Subscription, the CSV, the
 OperatorGroup if `SetUp` created it, and the namespace, even if the namespace

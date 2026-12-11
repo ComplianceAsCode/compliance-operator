@@ -256,6 +256,8 @@ func (f *Framework) ensureOperatorGroup(ctx context.Context, namespace string) (
 	case 0:
 		og := newOperatorGroup(namespace, namespace)
 		log.Printf("creating OperatorGroup %s/%s", namespace, og.GetName())
+		// No generic cleanup: UninstallOperator deletes it, after the
+		// Subscription and the CSV.
 		if err := f.Client.CreateWithoutCleanup(ctx, og); err != nil {
 			return "", false, fmt.Errorf("failed to create OperatorGroup %s/%s: %w", namespace, og.GetName(), err)
 		}
@@ -283,6 +285,9 @@ func (f *Framework) applySubscription(ctx context.Context, desired *unstructured
 		err := f.Client.Get(ctx, key, existing)
 		if apierrors.IsNotFound(err) {
 			log.Printf("creating Subscription %s", key)
+			// No generic cleanup, as for the manifests: it would delete
+			// only the Subscription and leave the CSV running.
+			// UninstallOperator deletes the Subscription, then the CSV.
 			return f.Client.CreateWithoutCleanup(ctx, desired.DeepCopy())
 		}
 		if err != nil {
