@@ -70,7 +70,9 @@ type OLMInstallOptions struct {
 // OLMInstallation records what InstallOperatorFromCatalog installed, so that
 // UninstallOperator can remove it.
 type OLMInstallation struct {
-	Namespace    string
+	Namespace string
+	// Subscription is the Subscription the install applied. It is empty when
+	// the install failed before it applied one.
 	Subscription string
 	// CSV is the ClusterServiceVersion the Subscription installed.
 	CSV string
@@ -124,9 +126,11 @@ func (o OLMInstallOptions) withDefaults(namespace string) OLMInstallOptions {
 //
 // Options that name no CatalogSource are refused before anything is changed,
 // and no OLMInstallation is returned. On any later error the returned
-// OLMInstallation still names the Subscription it applied and the OperatorGroup
-// it created, so the caller can pass it to UninstallOperator. That also removes
-// a Subscription that existed before.
+// OLMInstallation names what the install had created or applied by then: the
+// OperatorGroup if it created one, and the Subscription once it has applied
+// it. The caller can pass it to UninstallOperator, which then also removes a
+// Subscription that existed before and that the install updated. A
+// Subscription the install never got to apply is left alone.
 func (f *Framework) InstallOperatorFromCatalog(opts OLMInstallOptions) (*OLMInstallation, error) {
 	o := opts.withDefaults(f.OperatorNamespace)
 	if o.CatalogSource == "" {
@@ -135,7 +139,7 @@ func (f *Framework) InstallOperatorFromCatalog(opts OLMInstallOptions) (*OLMInst
 	ctx, cancel := context.WithTimeout(context.Background(), o.Timeout)
 	defer cancel()
 
-	inst := &OLMInstallation{Namespace: o.Namespace, Subscription: o.Package}
+	inst := &OLMInstallation{Namespace: o.Namespace}
 
 	og, created, err := f.ensureOperatorGroup(ctx, o.Namespace)
 	if err != nil {
@@ -154,6 +158,8 @@ func (f *Framework) InstallOperatorFromCatalog(opts OLMInstallOptions) (*OLMInst
 	if err := f.applySubscription(ctx, sub); err != nil {
 		return inst, err
 	}
+	// The Subscription is this install's to remove from here on.
+	inst.Subscription = o.Package
 
 	csv, err := f.waitForInstalledCSV(ctx, o.Namespace, inst.Subscription)
 	if err != nil {
@@ -178,6 +184,8 @@ func (f *Framework) InstallOperatorFromCatalog(opts OLMInstallOptions) (*OLMInst
 // the CSVs the Subscription installed or was upgrading to, and waits for
 // those CSVs and their Deployments to be gone. It deletes the OperatorGroup
 // only if the install created it. The CRDs stay, as with any OLM uninstall.
+// An installation that names no Subscription, because the install failed
+// before it applied one, leaves the namespace's Subscriptions and CSVs alone.
 func (f *Framework) UninstallOperator(inst *OLMInstallation) error {
 	if inst == nil {
 		return nil
@@ -185,20 +193,22 @@ func (f *Framework) UninstallOperator(inst *OLMInstallation) error {
 	ctx := context.TODO()
 	csvs := []string{inst.CSV}
 
-	sub := newUnstructured(subscriptionGVK)
-	err := f.Client.Get(ctx, types.NamespacedName{Namespace: inst.Namespace, Name: inst.Subscription}, sub)
-	switch {
-	case err == nil:
-		st := readSubscriptionStatus(sub)
-		csvs = append(csvs, st.InstalledCSV, st.CurrentCSV)
-		log.Printf("deleting Subscription %s/%s", inst.Namespace, inst.Subscription)
-		if err := f.Client.Delete(ctx, sub); err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("failed to delete Subscription %s/%s: %w", inst.Namespace, inst.Subscription, err)
+	if inst.Subscription != "" {
+		sub := newUnstructured(subscriptionGVK)
+		err := f.Client.Get(ctx, types.NamespacedName{Namespace: inst.Namespace, Name: inst.Subscription}, sub)
+		switch {
+		case err == nil:
+			st := readSubscriptionStatus(sub)
+			csvs = append(csvs, st.InstalledCSV, st.CurrentCSV)
+			log.Printf("deleting Subscription %s/%s", inst.Namespace, inst.Subscription)
+			if err := f.Client.Delete(ctx, sub); err != nil && !apierrors.IsNotFound(err) {
+				return fmt.Errorf("failed to delete Subscription %s/%s: %w", inst.Namespace, inst.Subscription, err)
+			}
+		case apierrors.IsNotFound(err):
+			log.Printf("Subscription %s/%s is already gone", inst.Namespace, inst.Subscription)
+		default:
+			return fmt.Errorf("failed to get Subscription %s/%s: %w", inst.Namespace, inst.Subscription, err)
 		}
-	case apierrors.IsNotFound(err):
-		log.Printf("Subscription %s/%s is already gone", inst.Namespace, inst.Subscription)
-	default:
-		return fmt.Errorf("failed to get Subscription %s/%s: %w", inst.Namespace, inst.Subscription, err)
 	}
 
 	for _, name := range uniqueNonEmpty(csvs) {

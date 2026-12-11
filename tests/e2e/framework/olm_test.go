@@ -492,6 +492,19 @@ func TestInstallOperatorFromCatalog(t *testing.T) {
 	}
 }
 
+func TestInstallOperatorFromCatalogNamesOnlyWhatItApplied(t *testing.T) {
+	// OLM doesn't install into a namespace with two OperatorGroups, so the
+	// install stops before it creates or applies anything.
+	f := fakeFramework(t, newOperatorGroup("one", testNamespace), newOperatorGroup("two", testNamespace))
+	inst, err := f.InstallOperatorFromCatalog(OLMInstallOptions{CatalogSource: "co-index", Timeout: time.Second})
+	if err == nil {
+		t.Fatal("want an error for a namespace with two OperatorGroups")
+	}
+	if want := (&OLMInstallation{Namespace: testNamespace}); !reflect.DeepEqual(inst, want) {
+		t.Fatalf("want %+v, got %+v", want, inst)
+	}
+}
+
 func TestUninstallOperator(t *testing.T) {
 	sub := func() *unstructured.Unstructured {
 		return newTestSubscription("compliance-operator", map[string]interface{}{
@@ -555,6 +568,22 @@ func TestUninstallOperator(t *testing.T) {
 		}
 		if exists(t, f, csv("compliance-operator.v1.9.0")) {
 			t.Error("the CSV still exists")
+		}
+	})
+
+	t.Run("leaves Subscriptions and CSVs alone when the install applied none", func(t *testing.T) {
+		f := fakeFramework(t, objects()...)
+		err := f.UninstallOperator(&OLMInstallation{Namespace: testNamespace, OperatorGroup: testNamespace})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, obj := range []dynclient.Object{sub(), csv("compliance-operator.v1.9.0"), csv("compliance-operator.v1.10.0")} {
+			if !exists(t, f, obj) {
+				t.Errorf("%s %s was deleted", obj.GetObjectKind().GroupVersionKind().Kind, obj.GetName())
+			}
+		}
+		if exists(t, f, newOperatorGroup(testNamespace, testNamespace)) {
+			t.Error("the OperatorGroup the install created still exists")
 		}
 	})
 

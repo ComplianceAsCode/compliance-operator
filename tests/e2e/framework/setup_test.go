@@ -97,3 +97,29 @@ func TestInstallOperatorRemovesAFailedInstall(t *testing.T) {
 		t.Error("the OperatorGroup the failed install created is still there")
 	}
 }
+
+func TestInstallOperatorLeavesWhatItDidNotApply(t *testing.T) {
+	// The namespace already runs an operator through OLM and has a second
+	// OperatorGroup, so the install is refused before it gets to the
+	// Subscription.
+	const csvName = "compliance-operator.v1.10.1"
+	f := fakeFramework(t,
+		newOperatorGroup("one", testNamespace),
+		newOperatorGroup("two", testNamespace),
+		newTestSubscription(defaultOLMPackage, map[string]interface{}{"currentCSV": csvName, "installedCSV": csvName}),
+		newTestCSV(csvName, csvPhaseSucceeded, "compliance-operator"),
+	)
+	err := f.installOperator(OLMInstallOptions{CatalogSource: "co-index", Timeout: time.Second})
+	if err == nil || !strings.Contains(err.Error(), "OperatorGroups") {
+		t.Fatalf("want an error about the OperatorGroups, got %v", err)
+	}
+	if f.olmInstallation != nil {
+		t.Fatalf("want no recorded install, got %+v", f.olmInstallation)
+	}
+	if !exists(t, f, newTestSubscription(defaultOLMPackage, nil)) {
+		t.Error("the Subscription the install never applied was deleted")
+	}
+	if !exists(t, f, newTestCSV(csvName, "")) {
+		t.Error("the CSV of the Subscription the install never applied was deleted")
+	}
+}
