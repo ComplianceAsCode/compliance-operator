@@ -131,6 +131,16 @@ E2E_TEST_TYPE?=all
 # variable to true if you prefer the tests to cleanup regardless of test status, e.g.:
 # E2E_CLEANUP_ON_ERROR=true make e2e
 E2E_CLEANUP_ON_ERROR?=false
+# SetUp can also run a suite against an operator installed through OLM, for example
+# from an index image, instead of deploying it from the manifests: the e2e-scan-config,
+# e2e-tailoring and e2e-parsing suites run that way, e2e-remediation refuses it. Set
+# these on the make command line or in the environment, which make passes to the
+# tests (see doc/e2e-tests.md):
+#   E2E_SKIP_FRAMEWORK_SETUP=true TEST_OPERATOR_NAMESPACE=<namespace>
+#     use the operator already running in <namespace>; it is never deployed or deleted.
+#   E2E_INSTALL_METHOD=subscription E2E_OLM_SOURCE=<CatalogSource>
+#   [E2E_OLM_SOURCE_NAMESPACE=openshift-marketplace] [E2E_OLM_CHANNEL=<channel>]
+#     install the operator through an OLM Subscription first, and uninstall it at teardown.
 E2E_ARGS=-root=$(PROJECT_DIR) -globalMan=$(TEST_CRD) -namespacedMan=$(TEST_DEPLOY) -cleanupOnError=$(E2E_CLEANUP_ON_ERROR) -testType=$(E2E_TEST_TYPE)
 TEST_OPTIONS?=-timeout=20m
 COVERAGE_BASELINE?=coverage-baseline.txt
@@ -603,6 +613,10 @@ catalog-push: ## Push a catalog image.
 
 ##@ Testing
 
+# test-unit also runs the e2e framework's own unit tests, which use fake clients and need no
+# cluster. TESTABLE_PKGS leaves out the test directories, so they run on their own, outside the
+# coverage baseline. Image builds run test-unit without tests/e2e (see .dockerignore), so the
+# step is skipped there.
 .PHONY: test-unit
 test-unit: fmt ## Run the unit tests
 ifndef JUNITFILE
@@ -613,6 +627,7 @@ endif
 	@if [ -f $(COVERAGE_BASELINE) ]; then \
 		hack/check-coverage.sh .test-output.log $(COVERAGE_BASELINE); \
 	fi
+	@if [ -d tests/e2e/framework ]; then $(GO) test $(TEST_OPTIONS) ./tests/e2e/framework/; fi
 
 .PHONY: test-coverage
 test-coverage: fmt ## Run the unit tests and generate a coverage report
