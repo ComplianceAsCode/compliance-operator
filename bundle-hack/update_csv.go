@@ -18,7 +18,7 @@ var (
 
 	konfluxContentPullSpec = "quay.io/redhat-user-workloads/ocp-isc-tenant/compliance-operator-content-release@sha256:8e37d6fb0ba082f439e97892060445f1afe80de001772b336ddb95f678e57f62"
 
-	konfluxOpenscapPullSpec = "quay.io/redhat-user-workloads/ocp-isc-tenant/compliance-operator-openscap-release@sha256:13f478d04b5ceba684cae99aea0b8df80db63c26a0ea84e5d138e45bb0d5fa7d"
+	konfluxOpenscapPullSpec = "quay.io/redhat-user-workloads/ocp-isc-tenant/compliance-operator-openscap-release@sha256:602d64dc292c2c1ec83833dffd6ca8d01043eed84b326c9cc5c348059106f96f"
 
 	konfluxMustGatherPullSpec = "quay.io/redhat-user-workloads/ocp-isc-tenant/compliance-operator-must-gather-release@sha256:d28e6a53ecf24222344c83b0c6a432a9c716bc62ac40ffe09e9f8e7b299f283d"
 )
