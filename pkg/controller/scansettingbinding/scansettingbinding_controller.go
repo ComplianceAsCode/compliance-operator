@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -68,6 +69,7 @@ func newReconciler(mgr manager.Manager, met *metrics.Metrics) reconcile.Reconcil
 func add(mgr manager.Manager, r reconcile.Reconciler) error {
 	ssMapper := &scanSettingMapper{mgr.GetClient()}
 	tpMapper := &tailoredProfileMapper{mgr.GetClient()}
+	pbMapper := &profileBundleMapper{mgr.GetClient()}
 
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("scansettingbinding-controller").
@@ -75,6 +77,8 @@ func add(mgr manager.Manager, r reconcile.Reconciler) error {
 		Owns(&compliancev1alpha1.ComplianceSuite{}).
 		Watches(&compliancev1alpha1.ScanSetting{}, handler.EnqueueRequestsFromMapFunc(ssMapper.Map)).
 		Watches(&compliancev1alpha1.TailoredProfile{}, handler.EnqueueRequestsFromMapFunc(tpMapper.Map)).
+		Watches(&compliancev1alpha1.ProfileBundle{}, handler.EnqueueRequestsFromMapFunc(pbMapper.Map),
+			builder.WithPredicates(profileBundleContentChanged())).
 		Complete(r)
 }
 
