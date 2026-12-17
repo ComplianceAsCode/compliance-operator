@@ -416,7 +416,12 @@ profiles:
       - cel-rule
       - manual-rule
 `
-		outPath := filepath.Join(GinkgoT().TempDir(), "manual-bundle.yaml")
+		// GinkgoT().TempDir() returns an empty string with this Ginkgo version,
+		// which would put the file into the package directory.
+		tmpDir, err := os.MkdirTemp("", "cel-bundle")
+		Expect(err).NotTo(HaveOccurred())
+		defer os.RemoveAll(tmpDir)
+		outPath := filepath.Join(tmpDir, "manual-bundle.yaml")
 		Expect(os.WriteFile(outPath, []byte(bundleYAML), 0644)).To(Succeed())
 
 		pb := &cmpv1alpha1.ProfileBundle{
@@ -433,7 +438,7 @@ profiles:
 			Scheme: client.Scheme(),
 		}
 
-		err := ParseCELBundle(outPath, pb, pcfg)
+		err = ParseCELBundle(outPath, pb, pcfg)
 		Expect(err).NotTo(HaveOccurred())
 
 		// Verify CEL rule CR was created with expression
