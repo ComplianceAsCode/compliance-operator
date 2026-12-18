@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	compv1alpha1 "github.com/ComplianceAsCode/compliance-operator/pkg/apis/compliance/v1alpha1"
+	"github.com/ComplianceAsCode/compliance-operator/pkg/controller/common"
 )
 
 var _ = Describe("ComplianceSuiteController", func() {
@@ -35,7 +36,7 @@ var _ = Describe("ComplianceSuiteController", func() {
 		reconciler         *ReconcileComplianceSuite
 		logger             logr.Logger
 		ctx                = context.Background()
-		namespace          = "test-ns"
+		namespace          = common.GetComplianceOperatorNamespace()
 		suiteName          = "testSuite"
 		remediationName    = "testRem"
 		targetNodeSelector = map[string]string{

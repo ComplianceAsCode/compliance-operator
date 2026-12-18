@@ -204,9 +204,13 @@ func (r *ReconcileScanSettingBinding) Reconcile(ctx context.Context, request rec
 	}
 
 	if instance.SettingsRef != nil {
-		err := r.applyConstraint(instance, &suite, instance.SettingsRef, log)
+		setting, err := r.applyConstraint(instance, &suite, instance.SettingsRef, log)
 		if err != nil {
 			return common.ReturnWithRetriableError(reqLogger, err)
+		}
+		if updated, err := r.holdBackTenantAutoRemediation(instance, &suite, setting, reqLogger); updated || err != nil {
+			// The status update reconciles the binding again.
+			return reconcile.Result{}, err
 		}
 	}
 
@@ -342,24 +346,24 @@ func (r *ReconcileScanSettingBinding) applyConstraint(
 	suite *compliancev1alpha1.ComplianceSuite,
 	constraintRef *compliancev1alpha1.NamedObjectReference,
 	logger logr.Logger,
-) error {
+) (*compliancev1alpha1.ScanSetting, error) {
 	key := types.NamespacedName{Namespace: instance.Namespace, Name: constraintRef.Name}
 	constraint, err := getUnstructured(r, instance, key, constraintRef.Kind, constraintRef.APIGroup, logger)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	if err := isCmpv1Alpha1Gvk(constraint, "ScanSetting"); err != nil {
-		return err
+		return nil, err
 	}
 	v1setting := compliancev1alpha1.ScanSetting{}
 
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(constraint.Object, &v1setting); err != nil {
-		return common.WrapNonRetriableCtrlError(err)
+		return nil, common.WrapNonRetriableCtrlError(err)
 	}
 
 	if valErr := r.validateRoles(&v1setting); valErr != nil {
-		return common.NewRetriableCtrlErrorWithCustomHandler(
+		return nil, common.NewRetriableCtrlErrorWithCustomHandler(
 			func() (reconcile.Result, error) {
 				return reconcile.Result{}, nil
 			}, "error validating ScanSetting '%s' roles: %w", v1setting.GetName(), valErr)
@@ -375,7 +379,99 @@ func (r *ReconcileScanSettingBinding) applyConstraint(
 		scan.ComplianceScanSettings = *v1setting.ComplianceScanSettings.DeepCopy()
 	}
 
-	return nil
+	return &v1setting, nil
+}
+
+// autoRemediationHeldBackCondition is the type of the condition of a binding
+// whose autoApplyRemediations and autoUpdateRemediations are held back.
+const autoRemediationHeldBackCondition compliancev1alpha1.ConditionType = "AutoRemediationHeldBack"
+
+// holdBackTenantAutoRemediation decides whether the suite of a binding of a
+// tenant namespace may apply and update remediations automatically, as its
+// ScanSetting asks, and records that in the status of the binding. If not,
+// it turns autoApplyRemediations and autoUpdateRemediations off in suite. It
+// returns whether it updated the status.
+//
+// While tenant namespaces are restricted, they are held back, and the binding
+// records the generations of the ScanSetting and the binding (and the UID of
+// the ScanSetting). The suite then never asks for them, so nothing is applied
+// automatically the moment the restriction lifts. Once tenant namespaces are
+// no longer restricted, they stay held back until the ScanSetting or the
+// binding changes: the users of the namespace could set them while
+// restricted. Only the operator writes status.
+func (r *ReconcileScanSettingBinding) holdBackTenantAutoRemediation(instance *compliancev1alpha1.ScanSettingBinding,
+	suite *compliancev1alpha1.ComplianceSuite, setting *compliancev1alpha1.ScanSetting, logger logr.Logger) (bool, error) {
+	if !common.IsTenantNamespace(instance.Namespace) {
+		return false, nil
+	}
+	current := compliancev1alpha1.RestrictedAutoApply{
+		BindingGeneration:     instance.Generation,
+		ScanSettingUID:        setting.UID,
+		ScanSettingGeneration: setting.Generation,
+	}
+	requested := suite.Spec.AutoApplyRemediations || suite.Spec.AutoUpdateRemediations
+	var want *compliancev1alpha1.RestrictedAutoApply
+	var cond *compliancev1alpha1.Condition
+	holdBack := false
+	recorded := instance.Status.RestrictedAutoApply
+	switch {
+	case common.IsRestrictedTenantNamespace(instance.Namespace):
+		// See common.RecordWhileRestricted.
+		want = recorded
+		if requested {
+			holdBack = true
+			if common.RecordWhileRestricted() {
+				want = &current
+			}
+			cond = &compliancev1alpha1.Condition{
+				Type:   autoRemediationHeldBackCondition,
+				Status: corev1.ConditionTrue,
+				Reason: "TenantNamespaceRestricted",
+				Message: fmt.Sprintf("The compliance-operator doesn't apply or update remediations automatically for the suites of "+
+					"tenant namespaces while they are restricted, so autoApplyRemediations and autoUpdateRemediations of "+
+					"ScanSetting %s are held back. %s", setting.Name, common.TenantRestrictionNote()),
+			}
+		}
+	case recorded != nil && *recorded == current:
+		want = recorded
+		holdBack = true
+		if requested {
+			cond = &compliancev1alpha1.Condition{
+				Type:   autoRemediationHeldBackCondition,
+				Status: corev1.ConditionTrue,
+				Reason: "ChangedWhileRestricted",
+				Message: fmt.Sprintf("Tenant namespaces are no longer restricted, but ScanSetting %s and this ScanSettingBinding "+
+					"haven't changed since autoApplyRemediations and autoUpdateRemediations were held back while they were, so "+
+					"they still are. %s", setting.Name,
+					common.ChangedWhileRestrictedNote("change the ScanSetting or the ScanSettingBinding")),
+			}
+		}
+	}
+	if holdBack {
+		suite.Spec.AutoApplyRemediations = false
+		suite.Spec.AutoUpdateRemediations = false
+	}
+
+	ssb := instance.DeepCopy()
+	ssb.Status.RestrictedAutoApply = want
+	if cond != nil {
+		if old := ssb.Status.Conditions.GetCondition(cond.Type); old == nil || old.Reason != cond.Reason || old.Message != cond.Message {
+			ssb.Status.Conditions.SetCondition(*cond)
+		}
+	} else {
+		ssb.Status.Conditions.RemoveCondition(autoRemediationHeldBackCondition)
+	}
+	if reflect.DeepEqual(ssb.Status, instance.Status) {
+		return false, nil
+	}
+	logger.Info("Updating the automatic remediation held back for a binding of a tenant namespace", "heldBack", holdBack)
+	if cond != nil {
+		r.Eventf(instance, corev1.EventTypeWarning, string(cond.Reason), "%s", cond.Message)
+	}
+	if err := r.Client.Status().Update(context.TODO(), ssb); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (r *ReconcileScanSettingBinding) validateRoles(setting *compliancev1alpha1.ScanSetting) error {

@@ -66,10 +66,16 @@ func newReconciler(mgr manager.Manager, met *metrics.Metrics) reconcile.Reconcil
 
 // add adds a new Controller to mgr with r as the reconcile.Reconciler
 func add(mgr manager.Manager, r reconcile.Reconciler) error {
-	// Watch for changes to primary resource ComplianceRemediation
+	// Watch for changes to primary resource ComplianceRemediation, and act
+	// on the remediations of tenant namespaces again when the restriction of
+	// tenant namespaces applies or lifts.
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("complianceremediation-controller").
-		For(&compv1alpha1.ComplianceRemediation{}).Complete(r)
+		For(&compv1alpha1.ComplianceRemediation{}).
+		WatchesRawSource(common.TenantRestrictionSource(mgr.GetClient(), func() client.ObjectList {
+			return &compv1alpha1.ComplianceRemediationList{}
+		})).
+		Complete(r)
 }
 
 // blank assignment to verify that ReconcileComplianceRemediation implements reconcile.Reconciler
@@ -146,6 +152,13 @@ func (r *ReconcileComplianceRemediation) Reconcile(ctx context.Context, request 
 		return common.ReturnWithRetriableError(reqLogger, common.WrapNonRetriableCtrlError(err))
 	}
 
+	// Applying a remediation creates or changes cluster configuration with the
+	// operator's rights. While tenant namespaces are restricted, whoever can
+	// approve a remediation in one could otherwise make such changes.
+	if common.IsRestrictedTenantNamespace(remediationInstance.Namespace) {
+		return reconcile.Result{}, r.pinTenantApproval(remediationInstance, reqLogger)
+	}
+
 	var reconcileErr error
 
 	if remediationInstance.HasUnmetDependencies() {
@@ -191,6 +204,48 @@ func (r *ReconcileComplianceRemediation) Reconcile(ctx context.Context, request 
 	}
 	reqLogger.Info("Done reconciling")
 	return reconcile.Result{}, nil
+}
+
+// remediationIsApplied returns whether the object of rem is applied, going by
+// its status: Applied, or Outdated, which means that its outdated payload is.
+func remediationIsApplied(rem *compv1alpha1.ComplianceRemediation) bool {
+	switch rem.Status.ApplicationState {
+	case compv1alpha1.RemediationApplied, compv1alpha1.RemediationOutdated:
+		return true
+	}
+	return false
+}
+
+// pinTenantApproval handles a remediation of a tenant namespace while tenant
+// namespaces are restricted. Its object is not applied, updated or removed,
+// and spec.apply is kept equal to whether it is applied: an approval given
+// meanwhile must not take effect once the restriction lifts, and an applied
+// object must not be removed then. A changed spec.apply is set back, with an
+// event. The status says why; it is written only when the message changes.
+func (r *ReconcileComplianceRemediation) pinTenantApproval(rem *compv1alpha1.ComplianceRemediation, logger logr.Logger) error {
+	applied := remediationIsApplied(rem)
+	msg := fmt.Sprintf("The compliance-operator doesn't apply, update or remove the objects of the remediations of tenant namespaces "+
+		"while they are restricted. It keeps spec.apply at %t, which matches the application state %s, and leaves objects applied "+
+		"earlier as they are. %s", applied, rem.Status.ApplicationState, common.TenantRestrictionNote())
+	if rem.Spec.Apply != applied {
+		logger.Info("Setting spec.apply of a remediation of a restricted tenant namespace back", "apply", applied)
+		remCopy := rem.DeepCopy()
+		remCopy.Spec.Apply = applied
+		if err := r.Client.Update(context.TODO(), remCopy); err != nil {
+			return err
+		}
+		if r.Recorder != nil {
+			r.Recorder.Event(rem, corev1.EventTypeWarning, "TenantNamespaceRestricted",
+				fmt.Sprintf("Set spec.apply back to %t. %s", applied, msg))
+		}
+		rem = remCopy
+	}
+	if rem.Status.ErrorMessage == msg {
+		return nil
+	}
+	remCopy := rem.DeepCopy()
+	remCopy.Status.ErrorMessage = msg
+	return r.Client.Status().Update(context.TODO(), remCopy)
 }
 
 // Gets a remediation and ensures the object exists in the cluster if the

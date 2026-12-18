@@ -113,6 +113,32 @@ spec:
                 - kind
                 - name
                 type: object
+              restrictedAutoApply:
+                description: |-
+                  The ScanSetting and ScanSettingBinding, in a tenant namespace (a watched
+                  namespace other than the operator's), whose autoApplyRemediations or
+                  autoUpdateRemediations the operator held back while tenant namespaces
+                  were restricted. Once they no longer are, the generated suite still
+                  doesn't apply or update remediations automatically until the ScanSetting
+                  or the ScanSettingBinding changes. Only the operator sets it.
+                nullable: true
+                properties:
+                  bindingGeneration:
+                    description: The metadata.generation of the ScanSettingBinding.
+                    format: int64
+                    type: integer
+                  scanSettingGeneration:
+                    description: The metadata.generation of the ScanSetting.
+                    format: int64
+                    type: integer
+                  scanSettingUID:
+                    description: The metadata.uid of the ScanSetting.
+                    type: string
+                required:
+                - bindingGeneration
+                - scanSettingGeneration
+                - scanSettingUID
+                type: object
             type: object
         type: object
     served: true

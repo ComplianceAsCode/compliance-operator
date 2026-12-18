@@ -401,6 +401,16 @@ spec:
               phase:
                 description: Represents the status of the compliance scan run.
                 type: string
+              restrictedGeneration:
+                description: |-
+                  The metadata.generation of a ComplianceSuite in a tenant namespace (a
+                  watched namespace other than the operator's) whose autoApplyRemediations
+                  or autoUpdateRemediations the operator held back while tenant namespaces
+                  were restricted. Once they no longer are, the suite still doesn't apply
+                  or update remediations automatically until it changes. Only the operator
+                  sets it.
+                format: int64
+                type: integer
               result:
                 description: Represents the result of the compliance scan
                 type: string

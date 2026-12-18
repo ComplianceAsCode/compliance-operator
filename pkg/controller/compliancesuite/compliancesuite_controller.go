@@ -65,6 +65,11 @@ func add(mgr manager.Manager, r reconcile.Reconciler) error {
 		Named("compliancesuite-controller").
 		For(&compv1alpha1.ComplianceSuite{}).
 		Owns(&compv1alpha1.ComplianceScan{}).
+		// Whether the remediations of a tenant suite are applied depends on
+		// whether tenant namespaces are restricted.
+		WatchesRawSource(common.TenantRestrictionSource(mgr.GetClient(), func() client.ObjectList {
+			return &compv1alpha1.ComplianceSuiteList{}
+		})).
 		Complete(r)
 }
 
@@ -124,6 +129,15 @@ func (r *ReconcileComplianceSuite) Reconcile(ctx context.Context, request reconc
 	} else {
 		// The object is being deleted
 		return reconcile.Result{}, r.suiteDeleteHandler(suite, reqLogger)
+	}
+
+	if dropped, err := r.dropTenantRemediationAnnotations(suite, reqLogger); dropped || err != nil {
+		// The update reconciles the suite again.
+		return reconcile.Result{}, err
+	}
+	if updated, err := r.recordTenantAutoRemediation(suite, reqLogger); updated || err != nil {
+		// The update reconciles the suite again.
+		return reconcile.Result{}, err
 	}
 
 	// We only update the status to pending if there isn't a result already.
@@ -506,7 +520,32 @@ func newScanForSuite(suite *compv1alpha1.ComplianceSuite, scanWrap *compv1alpha1
 // a copy, so it's safe to modify.
 func (r *ReconcileComplianceSuite) reconcileRemediations(suite *compv1alpha1.ComplianceSuite, logger logr.Logger) (reconcile.Result, error) {
 	// We don't need to do anything else unless auto-applied is enabled
-	if !suite.ShouldApplyRemediations() {
+	if !shouldApplyRemediations(suite) {
+		if suite.ShouldApplyRemediations() && suite.Status.Phase == compv1alpha1.PhaseDone {
+			logger.Info("Not applying the remediations of a suite that hasn't changed since tenant namespaces were restricted")
+			r.Recorder.Event(suite, corev1.EventTypeWarning, "ChangedWhileRestricted", fmt.Sprintf(
+				"The compliance-operator doesn't apply or update remediations automatically for this suite: tenant namespaces "+
+					"are no longer restricted, but the suite hasn't changed since autoApplyRemediations or autoUpdateRemediations "+
+					"was held back while they were. %s",
+				common.ChangedWhileRestrictedNote("change the suite, or the ScanSetting or ScanSettingBinding that generates it")))
+		}
+		return reconcile.Result{}, nil
+	}
+
+	// Applying remediations changes cluster configuration, and pausing a
+	// MachineConfigPool holds back its updates. Neither is done for the
+	// suites of tenant namespaces while they are restricted: whoever can edit
+	// suites or ScanSettings there would decide it.
+	if common.IsRestrictedTenantNamespace(suite.Namespace) {
+		// Tell once the scans are done, which is when the remediations
+		// would otherwise be applied.
+		if suite.Status.Phase == compv1alpha1.PhaseDone {
+			logger.Info("Not applying the remediations of a suite of a restricted tenant namespace")
+			r.Recorder.Event(suite, corev1.EventTypeWarning, "TenantNamespaceRestricted", fmt.Sprintf(
+				"The compliance-operator doesn't apply remediations or pause MachineConfigPools for the suites of tenant namespaces "+
+					"while they are restricted, so autoApplyRemediations and autoUpdateRemediations have no effect. %s",
+				common.TenantRestrictionNote()))
+		}
 		return reconcile.Result{}, nil
 	}
 
@@ -613,6 +652,97 @@ func (r *ReconcileComplianceSuite) reconcileRemediations(suite *compv1alpha1.Com
 	return reconcile.Result{}, nil
 }
 
+// autoRemediationHeldBack returns whether the autoApplyRemediations and
+// autoUpdateRemediations of suite are held back although tenant namespaces
+// are no longer restricted: the suite is a tenant suite that hasn't changed
+// since the operator held them back while tenant namespaces were restricted.
+// The users of the namespace could set them then, and they must not take
+// effect when the restriction lifts. The apply-remediations and
+// remove-outdated annotations still work: they are removed while tenant
+// namespaces are restricted, so they were set since.
+func autoRemediationHeldBack(suite *compv1alpha1.ComplianceSuite) bool {
+	return common.IsTenantNamespace(suite.Namespace) && common.ChangedWhileRestricted(suite.Status.RestrictedGeneration, suite.Generation)
+}
+
+// shouldApplyRemediations is suite.ShouldApplyRemediations, except that
+// autoApplyRemediations doesn't count while it is held back.
+func shouldApplyRemediations(suite *compv1alpha1.ComplianceSuite) bool {
+	if autoRemediationHeldBack(suite) {
+		return suite.ApplyRemediationsAnnotationSet()
+	}
+	return suite.ShouldApplyRemediations()
+}
+
+// shouldRemoveOutdated is suite.ShouldRemoveOutdated, except that
+// autoUpdateRemediations doesn't count while it is held back.
+func shouldRemoveOutdated(suite *compv1alpha1.ComplianceSuite) bool {
+	if autoRemediationHeldBack(suite) {
+		return suite.RemoveOutdatedAnnotationSet()
+	}
+	return suite.ShouldRemoveOutdated()
+}
+
+// recordTenantAutoRemediation keeps status.restrictedGeneration of a suite of a
+// tenant namespace up to date: while tenant namespaces are restricted, the
+// generation of a suite with autoApplyRemediations or autoUpdateRemediations,
+// whose remediations are not applied then; once they no longer are, the
+// record stays until the suite changes (see autoRemediationHeldBack). It
+// returns whether it updated the status.
+func (r *ReconcileComplianceSuite) recordTenantAutoRemediation(suite *compv1alpha1.ComplianceSuite, logger logr.Logger) (bool, error) {
+	if !common.IsTenantNamespace(suite.Namespace) {
+		return false, nil
+	}
+	var want int64
+	switch {
+	case common.IsRestrictedTenantNamespace(suite.Namespace):
+		if !common.RecordWhileRestricted() {
+			return false, nil
+		}
+		if suite.Spec.AutoApplyRemediations || suite.Spec.AutoUpdateRemediations {
+			want = suite.Generation
+		}
+	case autoRemediationHeldBack(suite):
+		want = suite.Status.RestrictedGeneration
+	}
+	if suite.Status.RestrictedGeneration == want {
+		return false, nil
+	}
+	logger.Info("Recording the generation of a tenant suite whose automatic remediation is held back", "generation", want)
+	suiteCopy := suite.DeepCopy()
+	suiteCopy.Status.RestrictedGeneration = want
+	if err := r.Client.Status().Update(context.TODO(), suiteCopy); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// dropTenantRemediationAnnotations removes the apply-remediations and
+// remove-outdated annotations from a suite of a tenant namespace while tenant
+// namespaces are restricted, with an event: what they ask for must not happen
+// once the restriction lifts. It returns whether it removed any.
+func (r *ReconcileComplianceSuite) dropTenantRemediationAnnotations(suite *compv1alpha1.ComplianceSuite, logger logr.Logger) (bool, error) {
+	if !suite.ApplyRemediationsAnnotationSet() && !suite.RemoveOutdatedAnnotationSet() {
+		return false, nil
+	}
+	if !common.IsRestrictedTenantNamespace(suite.Namespace) {
+		return false, nil
+	}
+	logger.Info("Removing the remediation annotations of a suite of a restricted tenant namespace")
+	suiteCopy := suite.DeepCopy()
+	delete(suiteCopy.Annotations, compv1alpha1.ApplyRemediationsAnnotation)
+	delete(suiteCopy.Annotations, compv1alpha1.RemoveOutdatedAnnotation)
+	if err := r.Client.Update(context.TODO(), suiteCopy); err != nil {
+		return false, err
+	}
+	if r.Recorder != nil {
+		r.Recorder.Event(suite, corev1.EventTypeWarning, "TenantNamespaceRestricted", fmt.Sprintf(
+			"Removed the %s and %s annotations: the compliance-operator doesn't apply remediations for the suites of tenant "+
+				"namespaces while they are restricted. %s",
+			compv1alpha1.ApplyRemediationsAnnotation, compv1alpha1.RemoveOutdatedAnnotation, common.TenantRestrictionNote()))
+	}
+	return true, nil
+}
+
 func (r *ReconcileComplianceSuite) applyRemediation(rem compv1alpha1.ComplianceRemediation,
 	suite *compv1alpha1.ComplianceSuite,
 	scan *compv1alpha1.ComplianceScan,
@@ -699,7 +829,7 @@ func (r *ReconcileComplianceSuite) getAffectedMcfgPool(scan *compv1alpha1.Compli
 }
 
 func remediationNeedsOutdatedRemoval(rem *compv1alpha1.ComplianceRemediation, suite *compv1alpha1.ComplianceSuite) bool {
-	return suite.ShouldRemoveOutdated() && rem.Status.ApplicationState == compv1alpha1.RemediationOutdated
+	return shouldRemoveOutdated(suite) && rem.Status.ApplicationState == compv1alpha1.RemediationOutdated
 }
 
 func (r *ReconcileComplianceSuite) setSuiteMetric(suite *compv1alpha1.ComplianceSuite) error {

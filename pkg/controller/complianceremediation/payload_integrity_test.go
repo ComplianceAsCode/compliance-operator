@@ -69,7 +69,7 @@ var _ = Describe("Remediation payload integrity", func() {
 
 	BeforeEach(func() {
 		rem = &compv1alpha1.ComplianceRemediation{
-			ObjectMeta: metav1.ObjectMeta{Name: "integrity-rem", Namespace: "test-ns"},
+			ObjectMeta: metav1.ObjectMeta{Name: "integrity-rem", Namespace: common.GetComplianceOperatorNamespace()},
 			Spec: compv1alpha1.ComplianceRemediationSpec{
 				ComplianceRemediationSpecMeta: compv1alpha1.ComplianceRemediationSpecMeta{
 					Apply: true,
@@ -208,7 +208,7 @@ var _ = Describe("Remediation payload integrity", func() {
 	})
 
 	Context("when the outdated payload of a remediation is removed", func() {
-		req := reconcile.Request{NamespacedName: types.NamespacedName{Name: "integrity-rem", Namespace: "test-ns"}}
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Name: "integrity-rem", Namespace: common.GetComplianceOperatorNamespace()}}
 
 		stored := func() *compv1alpha1.ComplianceRemediation {
 			got := &compv1alpha1.ComplianceRemediation{}
