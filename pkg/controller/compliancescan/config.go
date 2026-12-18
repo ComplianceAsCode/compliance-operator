@@ -337,9 +337,19 @@ func scriptCmForScan(scan *compv1alpha1.ComplianceScan) string {
 }
 
 func envCmForScan(scan *compv1alpha1.ComplianceScan) string {
-	return utils.DNSLengthName("scap-env-", "%s-%s", scan.Name, OpenScapEnvConfigMapName)
+	return utils.DNSLengthName("scap-env-", "%s-%s", envCmKey(scan), OpenScapEnvConfigMapName)
 }
 
 func envCmForPlatformScan(scan *compv1alpha1.ComplianceScan) string {
-	return utils.DNSLengthName("scap-env-", "%s-%s", scan.Name, OpenScapPlatformEnvConfigMapName)
+	return utils.DNSLengthName("scap-env-", "%s-%s", envCmKey(scan), OpenScapPlatformEnvConfigMapName)
+}
+
+// envCmKey names the environment ConfigMaps of a scan, which hold its profile
+// and content. Scans of other namespaces than the operator's use their UID, so
+// that they never share them with a scan of the same name.
+func envCmKey(scan *compv1alpha1.ComplianceScan) string {
+	if scan.Namespace == common.GetComplianceOperatorNamespace() {
+		return scan.Name
+	}
+	return string(scan.UID)
 }

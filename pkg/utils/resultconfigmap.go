@@ -56,6 +56,7 @@ func GetResultConfigMap(owner metav1.Object, configMapName, filename, nodeName s
 			Annotations: annotations,
 			Labels: map[string]string{
 				compv1alpha1.ComplianceScanLabel: owner.GetName(),
+				common.ScanNamespaceLabel:        owner.GetNamespace(),
 				compv1alpha1.ResultLabel:         "",
 			},
 		},
