@@ -194,6 +194,18 @@ func (r *ReconcileComplianceRemediation) Reconcile(ctx context.Context, request 
 func (r *ReconcileComplianceRemediation) reconcileRemediation(instance *compv1alpha1.ComplianceRemediation, logger logr.Logger) error {
 	logger.Info("Reconciling remediation")
 
+	if !common.IsNamespaceAuthorized(instance.Namespace) {
+		// Neither apply nor remove anything for this namespace; only report
+		// that a change was asked for.
+		applied := instance.Status.ApplicationState == compv1alpha1.RemediationApplied ||
+			instance.Status.ApplicationState == compv1alpha1.RemediationOutdated
+		if instance.Spec.Apply != applied {
+			return common.NewNonRetriableCtrlError("%s",
+				common.NotAuthorizedMessage("Applying or removing remediations", instance.Namespace))
+		}
+		return nil
+	}
+
 	obj := getApplicableObject(instance, logger)
 	if obj == nil {
 		return common.NewNonRetriableCtrlError("Invalid Remediation: No object given")

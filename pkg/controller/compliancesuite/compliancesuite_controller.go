@@ -215,6 +215,11 @@ func (r *ReconcileComplianceSuite) validateSuite(suite *compv1alpha1.ComplianceS
 	if isValid, errorMsg := r.validateSchedule(suite); !isValid {
 		return isValid, errorMsg
 	}
+	// Don't scan for a suite that would apply remediations by itself until its
+	// namespace is authorized.
+	if suite.Spec.AutoApplyRemediations && !common.IsNamespaceAuthorized(suite.Namespace) {
+		return false, common.NotAuthorizedMessage("Applying remediations automatically", suite.Namespace)
+	}
 	return true, ""
 }
 
@@ -506,6 +511,13 @@ func newScanForSuite(suite *compv1alpha1.ComplianceSuite, scanWrap *compv1alpha1
 func (r *ReconcileComplianceSuite) reconcileRemediations(suite *compv1alpha1.ComplianceSuite, logger logr.Logger) (reconcile.Result, error) {
 	// We don't need to do anything else unless auto-applied is enabled
 	if !suite.ShouldApplyRemediations() {
+		return reconcile.Result{}, nil
+	}
+	// validateSuite already holds back auto-apply; this covers the
+	// apply-remediations annotation.
+	if !common.IsNamespaceAuthorized(suite.Namespace) {
+		r.Recorder.Event(suite, corev1.EventTypeWarning, "RemediationsNotAuthorized",
+			common.NotAuthorizedMessage("Applying remediations", suite.Namespace))
 		return reconcile.Result{}, nil
 	}
 
