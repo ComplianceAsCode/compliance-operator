@@ -924,7 +924,7 @@ func (r *ReconcileComplianceScan) fetchResultCounts(scan *compv1alpha1.Complianc
 	checkListOpts := client.MatchingLabels{
 		compv1alpha1.ComplianceScanLabel: scan.Name,
 	}
-	if err := r.Client.List(context.TODO(), &checkList, &checkListOpts); err != nil {
+	if err := r.Client.List(context.TODO(), &checkList, client.InNamespace(scan.Namespace), &checkListOpts); err != nil {
 		logger.Error(err, "Cannot list the check results")
 		return 0, err
 	}
@@ -1292,7 +1292,7 @@ func gatherResults(r *ReconcileComplianceScan, h scanTypeHandler) (compv1alpha1.
 		compv1alpha1.ComplianceCheckInconsistentLabel: "",
 		compv1alpha1.ComplianceScanLabel:              instance.Name,
 	}
-	if err := r.Client.List(context.TODO(), &checkList, &checkListOpts); err != nil {
+	if err := r.Client.List(context.TODO(), &checkList, client.InNamespace(instance.Namespace), &checkListOpts); err != nil {
 		isReady = false
 	}
 	if len(checkList.Items) > 0 {

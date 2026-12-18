@@ -607,7 +607,7 @@ func getObjFromKubeDep(dep compv1alpha1.RemediationObjectDependencyReference) cl
 func isRemDepHandled(r *ReconcileComplianceRemediation, rem *compv1alpha1.ComplianceRemediation, checkId string, logger logr.Logger) (bool, error) {
 	var checkList compv1alpha1.ComplianceCheckResultList
 
-	err := r.Client.List(context.TODO(), &checkList, client.MatchingFields{"id": checkId})
+	err := r.Client.List(context.TODO(), &checkList, client.InNamespace(rem.Namespace), client.MatchingFields{"id": checkId})
 	if err != nil {
 		logger.Error(err, "Could not list checks by ID", compv1alpha1.ComplianceRemediationDependencyField, checkId)
 		return false, err
