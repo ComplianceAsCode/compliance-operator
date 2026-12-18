@@ -3,6 +3,7 @@ package compliancescan
 import (
 	"context"
 	"os"
+	"reflect"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -181,46 +182,53 @@ echo "$rv" > $REPORT_DIR/exit_code
 exit 0
 `
 
+// createConfigMaps creates the script and environment ConfigMaps of the scan
+// pods, or brings them in line with the scan. They are named after the scan,
+// so they may have been created for the scan of the same name in another
+// namespace, with its profile, rule and settings.
 func createConfigMaps(r *ReconcileComplianceScan, scriptCmName, envCmName, platformEnvCmName string, scan *compv1alpha1.ComplianceScan) error {
-	cm := &corev1.ConfigMap{}
-
-	if err := r.Client.Get(context.TODO(), types.NamespacedName{
-		Name:      scriptCmName,
-		Namespace: common.GetComplianceOperatorNamespace(),
-	}, cm); err != nil {
-		if !errors.IsNotFound(err) {
-			return err
-		}
-		if err := r.Client.Create(context.TODO(), defaultOpenScapScriptCm(scriptCmName, scan)); err != nil {
+	for _, want := range []*corev1.ConfigMap{
+		defaultOpenScapScriptCm(scriptCmName, scan),
+		defaultOpenScapEnvCm(envCmName, scan),
+		platformOpenScapEnvCm(platformEnvCmName, scan),
+	} {
+		if err := createOrUpdateScanConfigMap(r, want); err != nil {
 			return err
 		}
 	}
-
-	if err := r.Client.Get(context.TODO(), types.NamespacedName{
-		Name:      envCmName,
-		Namespace: common.GetComplianceOperatorNamespace(),
-	}, cm); err != nil {
-		if !errors.IsNotFound(err) {
-			return err
-		}
-		if err := r.Client.Create(context.TODO(), defaultOpenScapEnvCm(envCmName, scan)); err != nil {
-			return err
-		}
-	}
-
-	if err := r.Client.Get(context.TODO(), types.NamespacedName{
-		Name:      platformEnvCmName,
-		Namespace: common.GetComplianceOperatorNamespace(),
-	}, cm); err != nil {
-		if !errors.IsNotFound(err) {
-			return err
-		}
-		if err := r.Client.Create(context.TODO(), platformOpenScapEnvCm(platformEnvCmName, scan)); err != nil {
-			return err
-		}
-	}
-
 	return nil
+}
+
+func createOrUpdateScanConfigMap(r *ReconcileComplianceScan, want *corev1.ConfigMap) error {
+	found := &corev1.ConfigMap{}
+	if err := r.Client.Get(context.TODO(), types.NamespacedName{Name: want.Name, Namespace: want.Namespace}, found); err != nil {
+		if !errors.IsNotFound(err) {
+			return err
+		}
+		return r.Client.Create(context.TODO(), want)
+	}
+	if reflect.DeepEqual(found.Data, want.Data) && labelsInclude(found.Labels, want.Labels) {
+		return nil
+	}
+	updated := found.DeepCopy()
+	updated.Data = want.Data
+	if updated.Labels == nil {
+		updated.Labels = map[string]string{}
+	}
+	for k, v := range want.Labels {
+		updated.Labels[k] = v
+	}
+	return r.Client.Update(context.TODO(), updated)
+}
+
+// labelsInclude returns whether labels has all the labels in want.
+func labelsInclude(labels, want map[string]string) bool {
+	for k, v := range want {
+		if got, ok := labels[k]; !ok || got != v {
+			return false
+		}
+	}
+	return true
 }
 
 func defaultOpenScapScriptCm(name string, scan *compv1alpha1.ComplianceScan) *corev1.ConfigMap {
@@ -229,8 +237,9 @@ func defaultOpenScapScriptCm(name string, scan *compv1alpha1.ComplianceScan) *co
 			Name:      name,
 			Namespace: common.GetComplianceOperatorNamespace(),
 			Labels: map[string]string{
-				compv1alpha1.ComplianceScanLabel: scan.Name,
-				compv1alpha1.ScriptLabel:         "",
+				compv1alpha1.ComplianceScanLabel:          scan.Name,
+				compv1alpha1.ComplianceScanNamespaceLabel: scan.Namespace,
+				compv1alpha1.ScriptLabel:                  "",
 			},
 		},
 		Data: map[string]string{
@@ -247,8 +256,9 @@ func commonOpenScapEnvCm(name string, scan *compv1alpha1.ComplianceScan) *corev1
 			Name:      name,
 			Namespace: common.GetComplianceOperatorNamespace(),
 			Labels: map[string]string{
-				compv1alpha1.ComplianceScanLabel: scan.Name,
-				compv1alpha1.ScriptLabel:         "",
+				compv1alpha1.ComplianceScanLabel:          scan.Name,
+				compv1alpha1.ComplianceScanNamespaceLabel: scan.Namespace,
+				compv1alpha1.ScriptLabel:                  "",
 			},
 		},
 		Data: map[string]string{

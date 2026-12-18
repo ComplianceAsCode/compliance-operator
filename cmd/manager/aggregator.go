@@ -83,6 +83,9 @@ type aggregatorConfig struct {
 	Content   string
 	ScanName  string
 	Namespace string
+	// AllNamespacesResults makes the aggregator take the results of the
+	// scans of the same name in other namespaces too.
+	AllNamespacesResults bool
 }
 
 type aggregatorCrClient interface {
@@ -114,6 +117,8 @@ func defineAggregatorFlags(cmd *cobra.Command) {
 	cmd.Flags().String("content", "", "The path to the OpenScap content")
 	cmd.Flags().String("scan", "", "The compliance scan that owns the configMap objects.")
 	cmd.Flags().String("namespace", "openshift-compliance", "Running pod namespace.")
+	cmd.Flags().Bool(compliancescan.AggregatorAllNamespacesResultsFlag, false,
+		"Take the results of the scans of the same name in other namespaces too, as before they were kept apart.")
 
 	flags := cmd.Flags()
 
@@ -127,13 +132,17 @@ func parseAggregatorConfig(cmd *cobra.Command) *aggregatorConfig {
 	conf.Content = getValidStringArg(cmd, "content")
 	conf.ScanName = getValidStringArg(cmd, "scan")
 	conf.Namespace = getValidStringArg(cmd, "namespace")
+	conf.AllNamespacesResults, _ = cmd.Flags().GetBool(compliancescan.AggregatorAllNamespacesResultsFlag)
 
 	logf.SetLogger(zap.New())
 
 	return &conf
 }
 
-func getScanConfigMaps(crClient aggregatorCrClient, scan, namespace string) ([]v1.ConfigMap, error) {
+// getScanConfigMaps returns the result ConfigMaps, in namespace, of the scan
+// named scan in namespace scanNamespace. The results of a scan of the same
+// name in another namespace are left out, unless scanNamespace is "".
+func getScanConfigMaps(crClient aggregatorCrClient, scan, scanNamespace, namespace string) ([]v1.ConfigMap, error) {
 	cMapList := &v1.ConfigMapList{}
 	var err error
 
@@ -150,13 +159,24 @@ func getScanConfigMaps(crClient aggregatorCrClient, scan, namespace string) ([]v
 		return nil, err
 	}
 
-	if len(cMapList.Items) == 0 {
-		cmdLog.Info("Scan has no results", "ComplianceScan.Name", scan)
-		return make([]v1.ConfigMap, 0), nil
+	results := make([]v1.ConfigMap, 0, len(cMapList.Items))
+	for i := range cMapList.Items {
+		cm := &cMapList.Items[i]
+		if scanNamespace != "" && !utils.IsResultConfigMapOf(cm, scanNamespace) {
+			cmdLog.Info("Skipping the results of a scan of the same name in another namespace",
+				"ConfigMap.Name", cm.Name, "ComplianceScan.Namespace", utils.ResultConfigMapOwnerNamespace(cm))
+			continue
+		}
+		results = append(results, *cm)
 	}
 
-	cmdLog.Info("Scan has results", "ComplianceScan.Name", scan, "results-length", len(cMapList.Items))
-	return cMapList.Items, nil
+	if len(results) == 0 {
+		cmdLog.Info("Scan has no results", "ComplianceScan.Name", scan)
+		return results, nil
+	}
+
+	cmdLog.Info("Scan has results", "ComplianceScan.Name", scan, "results-length", len(results))
+	return results, nil
 }
 
 func readCompressedData(compressed string) (*bzip2.Reader, error) {
@@ -1075,7 +1095,11 @@ func aggregator(cmd *cobra.Command, args []string) {
 	}
 
 	// Find all the configmaps for a scan
-	configMaps, err := getScanConfigMaps(crclient, aggregatorConf.ScanName, common.GetComplianceOperatorNamespace())
+	resultsNamespace := aggregatorConf.Namespace
+	if aggregatorConf.AllNamespacesResults {
+		resultsNamespace = ""
+	}
+	configMaps, err := getScanConfigMaps(crclient, aggregatorConf.ScanName, resultsNamespace, common.GetComplianceOperatorNamespace())
 	if err != nil {
 		cmdLog.Error(err, "getScanConfigMaps failed")
 		os.Exit(1)

@@ -18,6 +18,12 @@ import (
 
 const aggregatorSA = "remediation-aggregator"
 
+// AggregatorAllNamespacesResultsFlag is the flag of the aggregator that makes
+// it take the results of the scans of the same name in every namespace, as
+// before they were kept apart. The operator passes it when the policy of
+// tenant namespaces is unrestricted.
+const AggregatorAllNamespacesResultsFlag = "all-namespaces-results"
+
 func getAggregatorPodName(scanName string) string {
 	return utils.DNSLengthName("aggregator-pod-", "aggregator-pod-%s", scanName)
 }
@@ -113,6 +119,11 @@ func (r *ReconcileComplianceScan) newAggregatorPod(scanInstance *compv1alpha1.Co
 				},
 			},
 		},
+	}
+	if common.TenantNamespacesUnrestricted() {
+		// As before the scans of the same name in different namespaces were
+		// kept apart.
+		pod.Spec.Containers[0].Command = append(pod.Spec.Containers[0].Command, "--"+AggregatorAllNamespacesResultsFlag)
 	}
 	utils.MountServiceAccountTokenExcept(&pod.Spec, utils.ContentContainerName)
 	return pod

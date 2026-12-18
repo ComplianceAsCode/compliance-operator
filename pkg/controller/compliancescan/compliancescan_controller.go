@@ -309,11 +309,14 @@ func (r *ReconcileComplianceScan) validate(instance *compv1alpha1.ComplianceScan
 	// finished (for example right after an upgrade moved the default
 	// ProfileBundles to a new content image) to ERROR.
 	if contentInputsAreChecked(instance.Status.Phase) {
-		if msg, err := r.checkCELScanAllowed(instance); err != nil || msg != "" {
+		for _, check := range []func(*compv1alpha1.ComplianceScan) (string, error){r.checkScanName, r.checkCELScanAllowed} {
+			msg, err := check(instance)
 			if err != nil {
 				return false, err
 			}
-			return false, r.rejectScan(instance, msg)
+			if msg != "" {
+				return false, r.rejectScan(instance, msg)
+			}
 		}
 		outcome, msg, err := r.checkContentInputs(instance)
 		if err != nil {
@@ -471,6 +474,44 @@ func (r *ReconcileComplianceScan) checkContentInputs(instance *compv1alpha1.Comp
 		msg += ". " + tenantNote
 	}
 	return contentRejected, msg, nil
+}
+
+// operatorScanWithSameName returns the namespace/name of the scan of the
+// operator namespace that has the name of the scan and takes precedence over
+// it, or "".
+//
+// The pods, ConfigMaps and other objects of a scan are created in the operator
+// namespace and named after the scan, so scans of the same name in different
+// namespaces would share them. Unless the policy of tenant namespaces is
+// unrestricted, a scan of the operator namespace takes precedence over the
+// scans of the same name in tenant namespaces, whether or not tenant
+// namespaces are restricted.
+func (r *ReconcileComplianceScan) operatorScanWithSameName(instance *compv1alpha1.ComplianceScan) (string, error) {
+	if !common.IsTenantNamespace(instance.Namespace) || common.TenantNamespacesUnrestricted() {
+		return "", nil
+	}
+	key := types.NamespacedName{Name: instance.Name, Namespace: common.GetComplianceOperatorNamespace()}
+	if err := r.Client.Get(context.TODO(), key, &compv1alpha1.ComplianceScan{}); err != nil {
+		if errors.IsNotFound(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	return key.String(), nil
+}
+
+// checkScanName returns why the scan must not run because of its name, or ""
+// if it may run.
+func (r *ReconcileComplianceScan) checkScanName(instance *compv1alpha1.ComplianceScan) (string, error) {
+	opScan, err := r.operatorScanWithSameName(instance)
+	if err != nil || opScan == "" {
+		return "", err
+	}
+	opNs := common.GetComplianceOperatorNamespace()
+	return fmt.Sprintf("Scan %s has the same name and takes precedence: the pods and ConfigMaps of a scan are created "+
+		"in namespace %s and named after the scan, so a scan in a tenant namespace can't have the name of a scan of "+
+		"namespace %s. Give this scan another name; for the scans of a ScanSettingBinding, use a TailoredProfile with "+
+		"another name.", opScan, opNs, opNs), nil
 }
 
 // checkCELScanAllowed returns why the scan must not run, or "" if it may.
@@ -1247,6 +1288,17 @@ func (r *ReconcileComplianceScan) phaseAggregatingHandler(h scanTypeHandler, log
 			return reconcile.Result{}, err
 		}
 		if !aggregatorExists {
+			nameMsg, err := r.checkScanName(instance)
+			if err != nil {
+				return reconcile.Result{}, err
+			}
+			if nameMsg != "" {
+				logger.Info("Refusing to launch the aggregator pod", "reason", nameMsg)
+				if err := r.rejectScan(instance, nameMsg); err != nil {
+					return reconcile.Result{}, err
+				}
+				return reconcile.Result{Requeue: true}, nil
+			}
 			outcome, msg, err := r.checkContentInputs(instance)
 			if err != nil {
 				return reconcile.Result{}, err
@@ -1359,7 +1411,7 @@ func (r *ReconcileComplianceScan) fetchResultCounts(scan *compv1alpha1.Complianc
 	checkListOpts := client.MatchingLabels{
 		compv1alpha1.ComplianceScanLabel: scan.Name,
 	}
-	if err := r.Client.List(context.TODO(), &checkList, &checkListOpts); err != nil {
+	if err := r.Client.List(context.TODO(), &checkList, &checkListOpts, client.InNamespace(scan.Namespace)); err != nil {
 		logger.Error(err, "Cannot list the check results")
 		return 0, err
 	}
@@ -1370,10 +1422,21 @@ func (r *ReconcileComplianceScan) phaseDoneHandler(h scanTypeHandler, instance *
 	var err error
 	logger.Info("Phase: Done")
 
+	// The objects named after a scan that another scan of the same name takes
+	// precedence over are that scan's, so they are left alone.
+	opScan, err := r.operatorScanWithSameName(instance)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+	cleanUp := opScan == ""
+	if !cleanUp {
+		logger.Info("Leaving the objects named after the scan to another scan of the same name", "ComplianceScan", opScan)
+	}
+
 	// the scan pods and the aggregator are done at this point and can be cleaned up
 	// unless we are running in debug mode and thus requested them to stay
 	// around for later inspection
-	if doDelete == true || instance.Spec.Debug == false || instance.NeedsRescan() {
+	if cleanUp && (doDelete == true || instance.Spec.Debug == false || instance.NeedsRescan()) {
 		// Don't try to clean up scan-type specific resources
 		// if it was an unknown scan type
 		if h != nil {
@@ -1393,7 +1456,7 @@ func (r *ReconcileComplianceScan) phaseDoneHandler(h scanTypeHandler, instance *
 	// We need to remove resources before doing a re-scan
 	if doDelete || instance.NeedsRescan() {
 		logger.Info("Cleaning up scan's resources")
-		if instance.Spec.ScannerType == compv1alpha1.ScannerTypeOpenSCAP || instance.Spec.ScannerType == "" {
+		if cleanUp && (instance.Spec.ScannerType == compv1alpha1.ScannerTypeOpenSCAP || instance.Spec.ScannerType == "") {
 
 			if err := r.deleteResultServer(instance, logger); err != nil {
 				logger.Error(err, "Cannot delete result server")
@@ -1428,9 +1491,11 @@ func (r *ReconcileComplianceScan) phaseDoneHandler(h scanTypeHandler, instance *
 
 		if instance.NeedsRescan() {
 
-			if err = r.deleteResultConfigMaps(instance, logger); err != nil {
-				logger.Error(err, "Cannot delete result ConfigMaps")
-				return reconcile.Result{}, err
+			if cleanUp {
+				if err = r.deleteResultConfigMaps(instance, logger); err != nil {
+					logger.Error(err, "Cannot delete result ConfigMaps")
+					return reconcile.Result{}, err
+				}
 			}
 
 			// reset phase
@@ -1456,7 +1521,7 @@ func (r *ReconcileComplianceScan) phaseDoneHandler(h scanTypeHandler, instance *
 			r.Metrics.IncComplianceScanStatus(instanceCopy.Name, instanceCopy.Status)
 			return reconcile.Result{}, nil
 		}
-	} else {
+	} else if cleanUp {
 		// If we're done with the scan but we're not cleaning up just yet.
 		if (instance.Spec.RawResultStorage.Enabled != nil && *instance.Spec.RawResultStorage.Enabled) || (instance.Spec.ScannerType == compv1alpha1.ScannerTypeOpenSCAP || instance.Spec.ScannerType == "") {
 
@@ -1494,14 +1559,22 @@ func (r *ReconcileComplianceScan) scanDeleteHandler(instance *compv1alpha1.Compl
 			return reconcile.Result{}, err
 		}
 
-		if err := r.deleteResultConfigMaps(scanToBeDeleted, logger); err != nil {
-			logger.Error(err, "Cannot delete result ConfigMaps")
+		opScan, err := r.operatorScanWithSameName(scanToBeDeleted)
+		if err != nil {
 			return reconcile.Result{}, err
 		}
+		// As in phaseDoneHandler, the objects named after the scan are left
+		// to the scan of the same name that takes precedence.
+		if opScan == "" {
+			if err := r.deleteResultConfigMaps(scanToBeDeleted, logger); err != nil {
+				logger.Error(err, "Cannot delete result ConfigMaps")
+				return reconcile.Result{}, err
+			}
 
-		if err := r.deleteRawResultsForScan(scanToBeDeleted); err != nil {
-			logger.Error(err, "Cannot delete raw results")
-			return reconcile.Result{}, err
+			if err := r.deleteRawResultsForScan(scanToBeDeleted); err != nil {
+				logger.Error(err, "Cannot delete raw results")
+				return reconcile.Result{}, err
+			}
 		}
 
 		// remove our finalizer from the list and update it.
@@ -1690,25 +1763,51 @@ func isPodRunning(r *ReconcileComplianceScan, podName, namespace string, timeout
 }
 
 func getPlatformScanCM(r *ReconcileComplianceScan, instance *compv1alpha1.ComplianceScan) (*corev1.ConfigMap, error) {
-	targetCM := types.NamespacedName{
-		Name:      getConfigMapForNodeName(instance.Name, PlatformScanName),
-		Namespace: common.GetComplianceOperatorNamespace(),
-	}
-
-	foundCM := &corev1.ConfigMap{}
-	err := r.Client.Get(context.TODO(), targetCM, foundCM)
-	return foundCM, err
+	return getResultCM(r, instance, getConfigMapForNodeName(instance.Name, PlatformScanName))
 }
 
 func getNodeScanCM(r *ReconcileComplianceScan, instance *compv1alpha1.ComplianceScan, nodeName string) (*corev1.ConfigMap, error) {
+	return getResultCM(r, instance, getConfigMapForNodeName(instance.Name, nodeName))
+}
+
+// foreignResultError means that a result ConfigMap of a scan was produced for
+// the scan of the same name in another namespace.
+type foreignResultError struct {
+	msg string
+}
+
+func (e *foreignResultError) Error() string {
+	return e.msg
+}
+
+func isForeignResult(err error) bool {
+	var foreign *foreignResultError
+	return goerrors.As(err, &foreign)
+}
+
+// getResultCM returns the result ConfigMap named name of the scan. If the
+// ConfigMap holds the results of the scan of the same name in another
+// namespace, it returns a foreignResultError: the result of the scan can't be
+// told, and the scan has to run again. When the policy of tenant namespaces is
+// unrestricted, the ConfigMap is returned whichever scan it holds the results
+// of, as before scans of the same name were kept apart.
+func getResultCM(r *ReconcileComplianceScan, instance *compv1alpha1.ComplianceScan, name string) (*corev1.ConfigMap, error) {
 	targetCM := types.NamespacedName{
-		Name:      getConfigMapForNodeName(instance.Name, nodeName),
+		Name:      name,
 		Namespace: common.GetComplianceOperatorNamespace(),
 	}
 
 	foundCM := &corev1.ConfigMap{}
-	err := r.Client.Get(context.TODO(), targetCM, foundCM)
-	return foundCM, err
+	if err := r.Client.Get(context.TODO(), targetCM, foundCM); err != nil {
+		return foundCM, err
+	}
+	if !common.TenantNamespacesUnrestricted() && !utils.IsResultConfigMapOf(foundCM, instance.Namespace) {
+		return foundCM, &foreignResultError{msg: fmt.Sprintf(
+			"ConfigMap %s/%s holds results of the scan of the same name in namespace %s, not of this scan; "+
+				"rerun this scan, and if this happens again, give it a name that no scan in another namespace has",
+			targetCM.Namespace, targetCM.Name, utils.ResultConfigMapOwnerNamespace(foundCM))}
+	}
+	return foundCM, nil
 }
 
 // gatherResults will iterate the nodes in the scan and get the results
@@ -1731,7 +1830,7 @@ func gatherResults(r *ReconcileComplianceScan, h scanTypeHandler) (compv1alpha1.
 		compv1alpha1.ComplianceCheckInconsistentLabel: "",
 		compv1alpha1.ComplianceScanLabel:              instance.Name,
 	}
-	if err := r.Client.List(context.TODO(), &checkList, &checkListOpts); err != nil {
+	if err := r.Client.List(context.TODO(), &checkList, &checkListOpts, client.InNamespace(instance.Namespace)); err != nil {
 		isReady = false
 	}
 	if len(checkList.Items) > 0 {
