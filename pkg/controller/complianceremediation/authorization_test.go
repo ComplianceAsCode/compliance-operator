@@ -9,11 +9,8 @@ import (
 	"github.com/ComplianceAsCode/compliance-operator/pkg/controller/common"
 	"github.com/ComplianceAsCode/compliance-operator/pkg/controller/metrics"
 	"github.com/ComplianceAsCode/compliance-operator/pkg/controller/metrics/metricsfakes"
-	"github.com/go-logr/logr"
-	"github.com/go-logr/zapr"
 	. "github.com/onsi/ginkgo"
 	. "github.com/onsi/gomega"
-	"go.uber.org/zap"
 	corev1 "k8s.io/api/core/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -21,7 +18,10 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/tools/record"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 var _ = Describe("Remediations of a namespace that isn't authorized", func() {
@@ -30,7 +30,6 @@ var _ = Describe("Remediations of a namespace that isn't authorized", func() {
 		reconciler *ReconcileComplianceRemediation
 		rem        *compv1alpha1.ComplianceRemediation
 		cm         *corev1.ConfigMap
-		logger     logr.Logger
 		ctx        = context.TODO()
 	)
 
@@ -50,24 +49,37 @@ var _ = Describe("Remediations of a namespace that isn't authorized", func() {
 		rem.Spec.Apply = true
 		rem.Spec.Type = compv1alpha1.ConfigurationRemediation
 		rem.Spec.Current.Object = &unstructured.Unstructured{Object: obj}
-
-		cscheme := scheme.Scheme
-		Expect(apis.AddToScheme(cscheme)).To(Succeed())
-		client := fake.NewClientBuilder().
-			WithScheme(cscheme).
-			WithStatusSubresource(rem).
-			WithRuntimeObjects(rem).
-			Build()
-		mockMetrics := metrics.NewMetrics(&metricsfakes.FakeImpl{})
-		Expect(mockMetrics.Register()).To(Succeed())
-		reconciler = &ReconcileComplianceRemediation{Client: client, Scheme: cscheme, Metrics: mockMetrics}
-		zaplog, _ := zap.NewDevelopment()
-		logger = zapr.NewLogger(zaplog)
 	})
 
 	AfterEach(func() {
 		Expect(os.Unsetenv(common.AuthorizedNamespacesEnv)).To(Succeed())
 	})
+
+	start := func(objs ...client.Object) {
+		cscheme := scheme.Scheme
+		Expect(apis.AddToScheme(cscheme)).To(Succeed())
+		c := fake.NewClientBuilder().
+			WithScheme(cscheme).
+			WithStatusSubresource(rem).
+			WithObjects(append(objs, rem)...).
+			Build()
+		mockMetrics := metrics.NewMetrics(&metricsfakes.FakeImpl{})
+		Expect(mockMetrics.Register()).To(Succeed())
+		reconciler = &ReconcileComplianceRemediation{Client: c, Scheme: cscheme, Metrics: mockMetrics,
+			Recorder: record.NewFakeRecorder(10)}
+	}
+
+	// reconcileRem runs the controller until the remediation settles and returns it.
+	reconcileRem := func() *compv1alpha1.ComplianceRemediation {
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Name: rem.Name, Namespace: rem.Namespace}}
+		for i := 0; i < 4; i++ {
+			_, err := reconciler.Reconcile(ctx, req)
+			Expect(err).ToNot(HaveOccurred())
+		}
+		got := &compv1alpha1.ComplianceRemediation{}
+		Expect(reconciler.Client.Get(ctx, req.NamespacedName, got)).To(Succeed())
+		return got
+	}
 
 	cmExists := func() bool {
 		err := reconciler.Client.Get(ctx, types.NamespacedName{Name: cm.Name, Namespace: cm.Namespace}, &corev1.ConfigMap{})
@@ -79,31 +91,47 @@ var _ = Describe("Remediations of a namespace that isn't authorized", func() {
 	}
 
 	It("doesn't apply a remediation and says why", func() {
-		err := reconciler.reconcileRemediation(rem, logger)
-		Expect(err).To(HaveOccurred())
-		Expect(common.IsRetriable(err)).To(BeFalse())
-		Expect(err.Error()).To(ContainSubstring(common.AuthorizedNamespacesEnv))
+		start()
+		got := reconcileRem()
 		Expect(cmExists()).To(BeFalse())
+		Expect(got.Status.ApplicationState).To(Equal(compv1alpha1.RemediationNotApplied))
+		Expect(got.Status.ErrorMessage).To(ContainSubstring(common.AuthorizedNamespacesEnv))
 	})
 
-	It("doesn't remove an applied remediation", func() {
-		Expect(reconciler.Client.Create(ctx, cm)).To(Succeed())
+	It("doesn't remove an applied remediation, which stays Applied", func() {
 		rem.Spec.Apply = false
 		rem.Status.ApplicationState = compv1alpha1.RemediationApplied
-		Expect(reconciler.reconcileRemediation(rem, logger)).To(HaveOccurred())
+		start(cm)
+		got := reconcileRem()
 		Expect(cmExists()).To(BeTrue())
+		Expect(got.Status.ApplicationState).To(Equal(compv1alpha1.RemediationApplied))
+		Expect(got.Status.ErrorMessage).To(ContainSubstring(common.AuthorizedNamespacesEnv))
+
+		By("dropping the message when the change isn't asked for anymore")
+		got.Spec.Apply = true
+		Expect(reconciler.Client.Update(ctx, got)).To(Succeed())
+		got = reconcileRem()
+		Expect(got.Status.ApplicationState).To(Equal(compv1alpha1.RemediationApplied))
+		Expect(got.Status.ErrorMessage).To(BeEmpty())
 	})
 
-	It("reports nothing while no change is asked for", func() {
-		rem.Spec.Apply = false
-		rem.Status.ApplicationState = compv1alpha1.RemediationNotApplied
-		Expect(reconciler.reconcileRemediation(rem, logger)).To(Succeed())
-		Expect(cmExists()).To(BeFalse())
+	It("doesn't look up the objects it depends on", func() {
+		other := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "other-cm", Namespace: "other-ns"}}
+		rem.Annotations = map[string]string{compv1alpha1.RemediationObjectDependencyAnnotation: `[{"apiVersion":"v1","kind":"ConfigMap","name":"other-cm","namespace":"other-ns"}]`}
+		start(other)
+		got := reconcileRem()
+		Expect(got.Annotations).ToNot(HaveKey(compv1alpha1.RemediationDependenciesMetAnnotation))
+		Expect(got.Labels).ToNot(HaveKey(compv1alpha1.RemediationHasUnmetDependenciesLabel))
+		Expect(got.Status.ApplicationState).To(Equal(compv1alpha1.RemediationNotApplied))
 	})
 
 	It("applies the remediation once the namespace is authorized", func() {
+		start()
+		Expect(reconcileRem().Status.ErrorMessage).ToNot(BeEmpty())
 		Expect(os.Setenv(common.AuthorizedNamespacesEnv, "other-ns,"+tenantNs)).To(Succeed())
-		Expect(reconciler.reconcileRemediation(rem, logger)).To(Succeed())
+		got := reconcileRem()
 		Expect(cmExists()).To(BeTrue())
+		Expect(got.Status.ApplicationState).To(Equal(compv1alpha1.RemediationApplied))
+		Expect(got.Status.ErrorMessage).To(BeEmpty())
 	})
 })

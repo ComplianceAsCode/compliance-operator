@@ -137,6 +137,10 @@ func (r *ReconcileComplianceRemediation) Reconcile(ctx context.Context, request 
 		return reconcile.Result{}, nil
 	}
 
+	if !common.IsNamespaceAuthorized(remediationInstance.Namespace) {
+		return reconcile.Result{}, r.reportNotAuthorized(remediationInstance)
+	}
+
 	if remediationInstance.Spec.Current.Object == nil {
 		err := fmt.Errorf("No remediation specified. spec.object is empty")
 		return common.ReturnWithRetriableError(reqLogger, common.WrapNonRetriableCtrlError(err))
@@ -189,22 +193,39 @@ func (r *ReconcileComplianceRemediation) Reconcile(ctx context.Context, request 
 	return reconcile.Result{}, nil
 }
 
+func notAuthorizedMessage(rem *compv1alpha1.ComplianceRemediation) string {
+	return common.NotAuthorizedMessage("Applying or removing remediations", rem.Namespace)
+}
+
+// reportNotAuthorized handles a remediation of a namespace that isn't
+// authorized: it neither applies nor removes it, nor looks at its
+// dependencies. The state keeps telling whether the remediation is applied,
+// and the error message tells why a change of spec.apply doesn't happen.
+func (r *ReconcileComplianceRemediation) reportNotAuthorized(rem *compv1alpha1.ComplianceRemediation) error {
+	applied := rem.Status.ApplicationState == compv1alpha1.RemediationApplied ||
+		rem.Status.ApplicationState == compv1alpha1.RemediationOutdated
+	status := rem.Status
+	if status.ApplicationState == compv1alpha1.RemediationPending {
+		status.ApplicationState = compv1alpha1.RemediationNotApplied
+	}
+	if rem.Spec.Apply != applied {
+		status.ErrorMessage = notAuthorizedMessage(rem)
+	} else if status.ErrorMessage == notAuthorizedMessage(rem) {
+		status.ErrorMessage = ""
+	}
+	if status.ApplicationState == rem.Status.ApplicationState && status.ErrorMessage == rem.Status.ErrorMessage {
+		return nil
+	}
+	remCopy := rem.DeepCopy()
+	remCopy.Status.ApplicationState = status.ApplicationState
+	remCopy.Status.ErrorMessage = status.ErrorMessage
+	return r.Client.Status().Update(context.TODO(), remCopy)
+}
+
 // Gets a remediation and ensures the object exists in the cluster if the
 // remediation if applicable
 func (r *ReconcileComplianceRemediation) reconcileRemediation(instance *compv1alpha1.ComplianceRemediation, logger logr.Logger) error {
 	logger.Info("Reconciling remediation")
-
-	if !common.IsNamespaceAuthorized(instance.Namespace) {
-		// Neither apply nor remove anything for this namespace; only report
-		// that a change was asked for.
-		applied := instance.Status.ApplicationState == compv1alpha1.RemediationApplied ||
-			instance.Status.ApplicationState == compv1alpha1.RemediationOutdated
-		if instance.Spec.Apply != applied {
-			return common.NewNonRetriableCtrlError("%s",
-				common.NotAuthorizedMessage("Applying or removing remediations", instance.Namespace))
-		}
-		return nil
-	}
 
 	obj := getApplicableObject(instance, logger)
 	if obj == nil {
@@ -788,6 +809,10 @@ func (r *ReconcileComplianceRemediation) setRemediationStatus(rem *compv1alpha1.
 		}
 		rem.Status.ErrorMessage = errorApplying.Error()
 		return
+	}
+	// The namespace has been authorized since.
+	if rem.Status.ErrorMessage == notAuthorizedMessage(rem) {
+		rem.Status.ErrorMessage = ""
 	}
 
 	if !rem.Spec.Apply {
