@@ -309,6 +309,12 @@ func (r *ReconcileComplianceScan) validate(instance *compv1alpha1.ComplianceScan
 	// finished (for example right after an upgrade moved the default
 	// ProfileBundles to a new content image) to ERROR.
 	if contentInputsAreChecked(instance.Status.Phase) {
+		if msg, err := r.checkCELScanAllowed(instance); err != nil || msg != "" {
+			if err != nil {
+				return false, err
+			}
+			return false, r.rejectScan(instance, msg)
+		}
 		outcome, msg, err := r.checkContentInputs(instance)
 		if err != nil {
 			return false, err
@@ -409,7 +415,13 @@ func contentInputsAreChecked(phase compv1alpha1.ComplianceScanStatusPhase) bool 
 // scanner runs the operator's own image and reads Rules from the API server, so
 // it never runs spec.contentImage and is skipped. Node scans always run the
 // content image whatever their scanner type, so they are always checked.
+//
+// The rules that a CEL scan of a tenant namespace reads from the API server
+// are checked first (see checkCELRules).
 func (r *ReconcileComplianceScan) checkContentInputs(instance *compv1alpha1.ComplianceScan) (contentCheckOutcome, string, error) {
+	if outcome, msg, err := r.checkCELRules(instance); err != nil || outcome != contentAccepted {
+		return outcome, msg, err
+	}
 	if instance.Spec.Content != "" {
 		if err := common.ValidateContentPath("spec.content", instance.Spec.Content); err != nil {
 			return contentRejected, err.Error(), nil
@@ -459,6 +471,209 @@ func (r *ReconcileComplianceScan) checkContentInputs(instance *compv1alpha1.Comp
 		msg += ". " + tenantNote
 	}
 	return contentRejected, msg, nil
+}
+
+// checkCELScanAllowed returns why the scan must not run, or "" if it may.
+//
+// The CEL scanner evaluates the rules of the scan, CustomRules included,
+// against resources of the whole cluster, which it reads with the rights of
+// the api-resource-collector service account. In a tenant namespace, the users
+// of the namespace choose these rules, so CEL scans don't run there while
+// tenant namespaces are restricted. Otherwise, the rules that a CEL scan of a
+// tenant namespace reads are checked with its content inputs (see
+// checkCELRules).
+func (r *ReconcileComplianceScan) checkCELScanAllowed(instance *compv1alpha1.ComplianceScan) (string, error) {
+	if !strings.EqualFold(string(instance.Spec.ScannerType), string(compv1alpha1.ScannerTypeCEL)) {
+		return "", nil
+	}
+	if !common.IsRestrictedTenantNamespace(instance.Namespace) {
+		return "", nil
+	}
+	return fmt.Sprintf("Scans with scannerType %s don't run in tenant namespaces while they are restricted. %s",
+		compv1alpha1.ScannerTypeCEL, common.TenantRestrictionNote()), nil
+}
+
+// celRuleRef is a rule that a CEL scan evaluates.
+type celRuleRef struct {
+	name   string
+	custom bool
+	// selectedBy says, for messages, what selects the rule for the scan.
+	selectedBy string
+	// inProfile is set for the rules that a Profile lists. The CEL scanner
+	// skips those that aren't CEL rules.
+	inProfile bool
+}
+
+// checkCELRules decides whether a CEL scan of a tenant namespace may run with
+// the rules it evaluates. The CEL scanner reads them from the API server, and
+// evaluates them against resources of the whole cluster with the rights of the
+// api-resource-collector service account: the Rules of the Profile of the scan
+// or, with a TailoredProfile, the Rules of the Profile it extends and the Rules
+// and CustomRules it enables. CEL scans of tenant namespaces don't get here
+// while those are restricted (see checkCELScanAllowed).
+//
+//   - A CustomRule that hasn't changed since tenant namespaces were restricted
+//     must not take effect once they no longer are (see the CustomRule
+//     controller), so the scan doesn't run with it.
+//   - A Rule must have been written by the parser of a VALID ProfileBundle of
+//     the namespace, which labels the Rule and owns it. The users of the
+//     namespace could write Rules while tenant namespaces were restricted. A
+//     bundle is parsed again when the restriction lifts, which writes its
+//     Rules again from its content, so the scan waits while a bundle that owns
+//     its Rules is being parsed. Rules of one's own belong in CustomRules.
+//
+// A missing TailoredProfile, Profile, Rule or CustomRule is left to the
+// scanner to report.
+func (r *ReconcileComplianceScan) checkCELRules(instance *compv1alpha1.ComplianceScan) (contentCheckOutcome, string, error) {
+	if !strings.EqualFold(string(instance.Spec.ScannerType), string(compv1alpha1.ScannerTypeCEL)) ||
+		!common.IsTenantNamespace(instance.Namespace) {
+		return contentAccepted, "", nil
+	}
+	refs, err := r.celRuleRefs(instance)
+	if err != nil {
+		return contentRejected, "", err
+	}
+	var parsing []string
+	seen := map[string]bool{}
+	for _, ref := range refs {
+		outcome, msg, err := r.checkCELRule(instance.Namespace, ref)
+		if err != nil || outcome == contentRejected {
+			return contentRejected, msg, err
+		}
+		if outcome == contentPending && !seen[msg] {
+			seen[msg] = true
+			parsing = append(parsing, msg)
+		}
+	}
+	if len(parsing) > 0 {
+		return contentPending, fmt.Sprintf("%s%s to be parsed; the scan continues once the ProfileBundles that own its Rules are VALID",
+			contentWaitPrefix, strings.Join(parsing, ", ")), nil
+	}
+	return contentAccepted, "", nil
+}
+
+// celRuleRefs returns the rules that a CEL scan evaluates, as the CEL scanner
+// selects them.
+func (r *ReconcileComplianceScan) celRuleRefs(instance *compv1alpha1.ComplianceScan) ([]celRuleRef, error) {
+	if instance.Spec.TailoringConfigMap == nil {
+		return r.profileCELRuleRefs(instance.Namespace, instance.Spec.Profile,
+			fmt.Sprintf("Profile %s lists", instance.Spec.Profile), nil)
+	}
+	tp := &compv1alpha1.TailoredProfile{}
+	if err := r.Client.Get(context.TODO(), types.NamespacedName{Name: instance.Spec.Profile, Namespace: instance.Namespace}, tp); err != nil {
+		if errors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var refs []celRuleRef
+	if tp.Spec.Extends != "" {
+		disabled := make(map[string]bool, len(tp.Spec.DisableRules))
+		for _, sel := range tp.Spec.DisableRules {
+			disabled[sel.Name] = true
+		}
+		extended, err := r.profileCELRuleRefs(instance.Namespace, tp.Spec.Extends,
+			fmt.Sprintf("Profile %s, which TailoredProfile %s extends, lists", tp.Spec.Extends, tp.Name), disabled)
+		if err != nil {
+			return nil, err
+		}
+		refs = extended
+	}
+	for _, sel := range tp.Spec.EnableRules {
+		refs = append(refs, celRuleRef{
+			name:       sel.Name,
+			custom:     sel.Kind == compv1alpha1.CustomRuleKind,
+			selectedBy: fmt.Sprintf("TailoredProfile %s enables", tp.Name),
+		})
+	}
+	return refs, nil
+}
+
+// profileCELRuleRefs returns the rules that the Profile named name in
+// namespace ns lists, except those in skip.
+func (r *ReconcileComplianceScan) profileCELRuleRefs(ns, name, selectedBy string, skip map[string]bool) ([]celRuleRef, error) {
+	profile := &compv1alpha1.Profile{}
+	if err := r.Client.Get(context.TODO(), types.NamespacedName{Name: name, Namespace: ns}, profile); err != nil {
+		if errors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var refs []celRuleRef
+	for _, rule := range profile.Rules {
+		if !skip[string(rule)] {
+			refs = append(refs, celRuleRef{name: string(rule), selectedBy: selectedBy, inProfile: true})
+		}
+	}
+	return refs, nil
+}
+
+// checkCELRule checks a rule that a CEL scan of namespace ns evaluates (see
+// checkCELRules). If the scan is rejected, the returned message says why; if
+// it waits, the message is the name of the ProfileBundle of the Rule, which is
+// being parsed.
+func (r *ReconcileComplianceScan) checkCELRule(ns string, ref celRuleRef) (contentCheckOutcome, string, error) {
+	key := types.NamespacedName{Name: ref.name, Namespace: ns}
+	if ref.custom {
+		rule := &compv1alpha1.CustomRule{}
+		if err := r.Client.Get(context.TODO(), key, rule); err != nil {
+			if errors.IsNotFound(err) {
+				return contentAccepted, "", nil
+			}
+			return contentRejected, "", err
+		}
+		if common.ChangedWhileRestricted(rule.Status.RestrictedGeneration, rule.Generation) {
+			return contentRejected, fmt.Sprintf("CustomRule %s/%s, which %s, hasn't changed since tenant namespaces were "+
+				"restricted, so the scan doesn't run with it. %s", ns, rule.Name, ref.selectedBy,
+				common.ChangedWhileRestrictedNote("change the spec of the CustomRule, or delete and re-create it, and rerun the scan")), nil
+		}
+		return contentAccepted, "", nil
+	}
+	rule := &compv1alpha1.Rule{}
+	if err := r.Client.Get(context.TODO(), key, rule); err != nil {
+		if errors.IsNotFound(err) {
+			return contentAccepted, "", nil
+		}
+		return contentRejected, "", err
+	}
+	if ref.inProfile && rule.ScannerType != compv1alpha1.ScannerTypeCEL {
+		return contentAccepted, "", nil
+	}
+	bundle := ruleBundleName(rule)
+	if bundle == "" {
+		return contentRejected, fmt.Sprintf("Rule %s/%s, which %s, isn't owned by a ProfileBundle, so the scan doesn't run with "+
+			"it: in tenant namespaces, CEL scans only use the Rules that the parser of a ProfileBundle wrote, and CustomRules. "+
+			"For a rule of your own, create a CustomRule and enable it in a TailoredProfile.", ns, rule.Name, ref.selectedBy), nil
+	}
+	pb := &compv1alpha1.ProfileBundle{}
+	if err := r.Client.Get(context.TODO(), types.NamespacedName{Name: bundle, Namespace: ns}, pb); err != nil {
+		if errors.IsNotFound(err) {
+			return contentRejected, fmt.Sprintf("Rule %s/%s, which %s, belongs to ProfileBundle %s/%s, which doesn't exist, so the "+
+				"scan doesn't run with it.", ns, rule.Name, ref.selectedBy, ns, bundle), nil
+		}
+		return contentRejected, "", err
+	}
+	switch pb.Status.DataStreamStatus {
+	case compv1alpha1.DataStreamValid:
+		return contentAccepted, "", nil
+	case compv1alpha1.DataStreamPending, "":
+		return contentPending, pb.Name, nil
+	}
+	return contentRejected, fmt.Sprintf("Rule %s/%s, which %s, belongs to ProfileBundle %s/%s, which is %s, so the scan doesn't "+
+		"run with it; see the status of the ProfileBundle.", ns, rule.Name, ref.selectedBy, ns, pb.Name, pb.Status.DataStreamStatus), nil
+}
+
+// ruleBundleName returns the name of the ProfileBundle whose parser wrote
+// rule: the bundle that its profile-bundle label names and that owns it as its
+// controller. It returns "" if there is none.
+func ruleBundleName(rule *compv1alpha1.Rule) string {
+	name := rule.Labels[compv1alpha1.ProfileBundleOwnerLabel]
+	owner := metav1.GetControllerOf(rule)
+	if name == "" || owner == nil || owner.Kind != "ProfileBundle" ||
+		owner.APIVersion != compv1alpha1.SchemeGroupVersion.String() || owner.Name != name {
+		return ""
+	}
+	return name
 }
 
 // scanRunsContentImage returns whether the pods of the scan run spec.contentImage.
