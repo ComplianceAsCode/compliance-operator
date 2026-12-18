@@ -26,3 +26,22 @@ func ValidateContentPath(field, value string) error {
 	}
 	return nil
 }
+
+// xccdfIDRegexp is what the profile and rule of a scan
+// (ComplianceScan.spec.profile and spec.rule) may be. XCCDF IDs are XML names
+// without colons, and the IDs of the profiles and rules of the compliance
+// content only use these characters; the profile of a CEL scan is the name of
+// a Kubernetes object. The values end up in the command line of the scanner,
+// so anything else is rejected, including a leading '-'.
+var xccdfIDRegexp = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*$`)
+
+// ValidateXCCDFID returns an error if value is not a safe XCCDF ID or object
+// name: it must match [A-Za-z0-9_][A-Za-z0-9._-]*. field is only used in the
+// error message.
+func ValidateXCCDFID(field, value string) error {
+	if !xccdfIDRegexp.MatchString(value) {
+		return fmt.Errorf("%s %q is invalid: only letters, digits, '.', '_' and '-' are allowed, "+
+			"and it can't start with '.' or '-'", field, value)
+	}
+	return nil
+}

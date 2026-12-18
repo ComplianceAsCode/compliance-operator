@@ -32,3 +32,30 @@ var _ = Describe("ValidateContentPath", func() {
 		table.Entry("embedded traversal", "a/../../b"),
 	)
 })
+
+var _ = Describe("ValidateXCCDFID", func() {
+	table.DescribeTable("accepts the IDs of profiles and rules, and object names",
+		func(v string) { Expect(common.ValidateXCCDFID("f", v)).To(Succeed()) },
+		table.Entry("profile", "xccdf_org.ssgproject.content_profile_cis-node"),
+		table.Entry("rule", "xccdf_org.ssgproject.content_rule_audit_rules_dac_modification_chmod"),
+		table.Entry("tailored profile", "xccdf_compliance.openshift.io_profile_my-tailored-profile"),
+		table.Entry("other vendor", "xccdf_mil.disa.stig_profile_MAC-1_Classified"),
+		table.Entry("short name", "e8"),
+		table.Entry("object name starting with a digit", "1-custom.cel"),
+	)
+	table.DescribeTable("rejects anything else",
+		func(v string) { Expect(common.ValidateXCCDFID("f", v)).ToNot(Succeed()) },
+		table.Entry("empty", ""),
+		table.Entry("space", "xccdf_org.ssgproject.content_profile_cis --results /x"),
+		table.Entry("leading dash", "--results"),
+		table.Entry("leading dot", ".hidden"),
+		table.Entry("semicolon", "x;id"),
+		table.Entry("command substitution", "$(id)"),
+		table.Entry("backtick", "`id`"),
+		table.Entry("quote", "a'b"),
+		table.Entry("newline", "a\nb"),
+		table.Entry("colon", "a:b"),
+		table.Entry("slash", "a/b"),
+		table.Entry("glob", "a*"),
+	)
+})

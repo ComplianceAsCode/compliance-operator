@@ -401,7 +401,9 @@ func contentInputsAreChecked(phase compv1alpha1.ComplianceScanStatusPhase) bool 
 // it waits or is rejected.
 //
 // spec.content is interpolated into `sh -c` command lines of privileged scan
-// pods, so anything but a plain file path is rejected.
+// pods, so anything but a plain file path is rejected. spec.profile and
+// spec.rule are passed to the scanner on its command line, so anything but an
+// XCCDF ID is rejected.
 //
 // An OpenSCAP scan runs a privileged, host-mounted pod built from
 // spec.contentImage. A principal with patch on compliancescans (for example the
@@ -427,6 +429,17 @@ func (r *ReconcileComplianceScan) checkContentInputs(instance *compv1alpha1.Comp
 	}
 	if instance.Spec.Content != "" {
 		if err := common.ValidateContentPath("spec.content", instance.Spec.Content); err != nil {
+			return contentRejected, err.Error(), nil
+		}
+	}
+	for _, id := range []struct{ field, value string }{
+		{"spec.profile", instance.Spec.Profile},
+		{"spec.rule", instance.Spec.Rule},
+	} {
+		if id.value == "" {
+			continue
+		}
+		if err := common.ValidateXCCDFID(id.field, id.value); err != nil {
 			return contentRejected, err.Error(), nil
 		}
 	}

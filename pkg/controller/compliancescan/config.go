@@ -77,17 +77,17 @@ var defaultOpenScapScriptContents = `#!/bin/bash
 
 ARF_REPORT=/tmp/report-arf.xml
 
-if [ -z $PROFILE ]; then
+if [ -z "$PROFILE" ]; then
     echo "profile not set"
     exit 1
 fi
 
-if [ -z $CONTENT ]; then
+if [ -z "$CONTENT" ]; then
     echo "content not set"
     exit 1
 fi
 
-if [ -z $REPORT_DIR ]; then
+if [ -z "$REPORT_DIR" ]; then
     echo "report_dir not set"
     exit 1
 fi
@@ -97,7 +97,7 @@ if [ -f "$REPORT_DIR/exit_code" ]; then
 	exit 0
 fi
 
-if [ -z $HOSTROOT ]; then
+if [ -z "$HOSTROOT" ]; then
 	echo "HOSTROOT not set, using normal oscap"
 	cmd=(
 		oscap xccdf eval \
@@ -109,8 +109,8 @@ else
 	)
 fi
 
-if [ ! -z $VERBOSITY ]; then
-    cmd+=(--verbose $VERBOSITY)
+if [ ! -z "$VERBOSITY" ]; then
+    cmd+=(--verbose "$VERBOSITY")
 fi
 
 if [ ! -z "$TAILORING_DIR" ]; then
@@ -126,15 +126,15 @@ if [ -z "$DISCONNECTED" ]; then
 fi
 
 cmd+=(
-    --profile $PROFILE \
-    --results-arf $ARF_REPORT
+    --profile "$PROFILE" \
+    --results-arf "$ARF_REPORT"
 )
 
-if [ ! -z $RULE ]; then
-    cmd+=(--rule $RULE)
+if [ ! -z "$RULE" ]; then
+    cmd+=(--rule "$RULE")
 fi
 
-cmd+=($CONTENT)
+cmd+=("$CONTENT")
 
 # The whole purpose of the shell entrypoint is to semi-atomically
 # move the results file when the command is done so the log collector
