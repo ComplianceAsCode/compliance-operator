@@ -74,7 +74,21 @@ type ParseResult struct {
 	Id           string
 	CheckResult  *compv1alpha1.ComplianceCheckResult
 	Remediations []*compv1alpha1.ComplianceRemediation
+	// RemediationError says why no remediation was generated from the fix of
+	// the rule when the values used in the fix changed the objects it creates
+	// (see ErrRemediationStructureChanged). It is empty otherwise.
+	RemediationError string
 }
+
+// ErrRemediationStructureChanged means that the values substituted into a fix
+// changed the objects it creates: their number, API version, kind, name or
+// namespace. No remediation is generated from such a fix.
+var ErrRemediationStructureChanged = errors.New("the values used in the fix change the objects it creates")
+
+// valuePlaceholder replaces every value when a fix is rendered to find the
+// objects it creates by itself. It is a plain YAML scalar wherever a value can
+// be, and URL encoding leaves it as it is.
+const valuePlaceholder = "compliance-operator-value"
 
 type ResourcePath struct {
 	ObjPath         string
@@ -605,6 +619,9 @@ func ParseResultsFromContentAndXccdf(scheme *runtime.Scheme, scanName string, na
 			pr.Remediations, err = newComplianceRemediation(scheme, scanName, namespace, resultRule, valuesList)
 			if err != nil {
 				remErrs = "CheckID." + ruleIDRef + err.Error() + "\n"
+				if errors.Is(err, ErrRemediationStructureChanged) {
+					pr.RemediationError = err.Error()
+				}
 			}
 			parsedResults = append(parsedResults, pr)
 		}
@@ -870,6 +887,16 @@ func remediationsFromString(scheme *runtime.Scheme, name string, namespace strin
 	if err != nil {
 		return nil, err
 	}
+	if fixWithValue != fixContent {
+		// The values were pasted into the fix as text. Make sure they did not
+		// change which objects it creates.
+		if err := checkFixObjects(fixContent, resultValues, objs); err != nil {
+			if len(valuesUsedList) > 0 {
+				err = fmt.Errorf("%w (values used: %s)", err, strings.Join(valuesUsedList, ","))
+			}
+			return nil, err
+		}
+	}
 	rems := make([]*compv1alpha1.ComplianceRemediation, 0, len(objs))
 	for idx := range objs {
 		obj := objs[idx]
@@ -946,6 +973,44 @@ func remediationsFromString(scheme *runtime.Scheme, name string, namespace strin
 	}
 
 	return rems, nil
+}
+
+// checkFixObjects compares objs, the objects of the fix rendered with the scan's
+// values, with the objects of the fix rendered with a placeholder for every
+// value. If a value added or removed an object, or changed the API version,
+// kind, name or namespace of one, it returns an error that wraps
+// ErrRemediationStructureChanged. A field that the fix itself takes from a
+// value may differ.
+func checkFixObjects(fixContent string, resultValues map[string]string, objs []*unstructured.Unstructured) error {
+	placeholders := make(map[string]string, len(resultValues))
+	for name := range resultValues {
+		placeholders[name] = valuePlaceholder
+	}
+	fixWithPlaceholders, _, _, err := parseValues(fixContent, placeholders)
+	if err != nil {
+		return err
+	}
+	want, err := ReadObjectsFromYAML(strings.NewReader(fixWithPlaceholders))
+	if err != nil {
+		return fmt.Errorf("cannot read the objects of the fix without its values: %w", err)
+	}
+	if len(objs) != len(want) {
+		return fmt.Errorf("%w: %d objects instead of %d", ErrRemediationStructureChanged, len(objs), len(want))
+	}
+	for i := range want {
+		fields := []struct{ name, want, got string }{
+			{"apiVersion", want[i].GetAPIVersion(), objs[i].GetAPIVersion()},
+			{"kind", want[i].GetKind(), objs[i].GetKind()},
+			{"name", want[i].GetName(), objs[i].GetName()},
+			{"namespace", want[i].GetNamespace(), objs[i].GetNamespace()},
+		}
+		for _, f := range fields {
+			if f.got != f.want && !strings.Contains(f.want, valuePlaceholder) {
+				return fmt.Errorf("%w: the %s of object %d changed", ErrRemediationStructureChanged, f.name, i+1)
+			}
+		}
+	}
+	return nil
 }
 
 func toArrayByComma(format string) []string {

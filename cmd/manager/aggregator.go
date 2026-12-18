@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	goerrors "errors"
 	"flag"
 	"fmt"
 	"html"
@@ -328,14 +329,21 @@ func createOrUpdateOneResult(crClient aggregatorCrClient, owner metav1.Object, l
 			}
 			err = crClient.getClient().Update(context.TODO(), res)
 		}
-		if err != nil && !errors.IsAlreadyExists(err) {
+		if errors.IsAlreadyExists(err) {
+			// The object was created after the caller looked it up. Retrying
+			// doesn't change that; the caller decides what to do.
+			return backoff.Permanent(err)
+		}
+		if err != nil {
 			cmdLog.Error(err, "Retrying with a backoff because of an error while creating or updating object")
 			return err
 		}
 		return nil
 	}, backoff.WithMaxRetries(backoff.NewExponentialBackOff(), maxRetries))
 	if err != nil {
-		cmdLog.Error(err, "Failed to create an object", "kind", kind.GroupVersionKind().Kind)
+		if !errors.IsAlreadyExists(err) {
+			cmdLog.Error(err, "Failed to create an object", "kind", kind.GroupVersionKind().Kind)
+		}
 		return err
 	}
 	return nil
@@ -636,7 +644,10 @@ func createResults(crClient aggregatorCrClient, scan *compv1alpha1.ComplianceSca
 		foundCheckResult.TypeMeta = pr.CheckResult.TypeMeta
 		cmdLog.Info("Getting ComplianceCheckResult", "ComplianceCheckResult.Name", crkey.Name,
 			"ComplianceCheckResult.Namespace", crkey.Namespace)
-		checkResultExists := getObjectIfFound(crClient, crkey, foundCheckResult)
+		checkResultExists, err := getObjectIfFound(crClient, crkey, foundCheckResult)
+		if err != nil {
+			return fmt.Errorf("cannot get checkResult %s: %w", crkey.Name, err)
+		}
 		if checkResultExists {
 			// Copy resource version and other metadata needed for update
 			foundCheckResult.ObjectMeta.DeepCopyInto(&pr.CheckResult.ObjectMeta)
@@ -646,8 +657,9 @@ func createResults(crClient aggregatorCrClient, scan *compv1alpha1.ComplianceSca
 			// work in order to get older deployments to keep working.
 			continue
 		}
-		// check is owned by the scan
-		if err := createOrUpdateOneResult(crClient, scan, checkResultLabels, checkResultAnnotations, checkResultExists, pr.CheckResult); err != nil {
+		// check is owned by the scan. If another aggregator created it since
+		// it was looked up, that one wrote it.
+		if err := createOrUpdateOneResult(crClient, scan, checkResultLabels, checkResultAnnotations, checkResultExists, pr.CheckResult); err != nil && !errors.IsAlreadyExists(err) {
 			return fmt.Errorf("cannot create or update checkResult %s: %v", pr.CheckResult.Name, err)
 		}
 
@@ -660,6 +672,12 @@ func createResults(crClient aggregatorCrClient, scan *compv1alpha1.ComplianceSca
 
 		// Handle forwarding.
 		f.SendComplianceCheckResult(pr.CheckResult)
+
+		if pr.RemediationError != "" {
+			why := fmt.Sprintf("The remediation for %s was not created: %s", pr.CheckResult.Name, pr.RemediationError)
+			cmdLog.Info(why, "ComplianceCheckResult.Name", pr.CheckResult.Name)
+			crClient.getRecorder().Event(scan, v1.EventTypeWarning, "CannotRemediate", why)
+		}
 
 		if pr.Remediations == nil ||
 			(pr.CheckResult.Status != compv1alpha1.CheckResultFail &&
@@ -712,11 +730,31 @@ func handleRemediation(crClient aggregatorCrClient, rem *compv1alpha1.Compliance
 		return nil
 	}
 
-	remLabels := getRemediationLabels(scan, remTargetObj)
+	generated := rem.DeepCopy()
+	err := createOrUpdateRemediation(crClient, rem, cr, scan)
+	if errors.IsAlreadyExists(err) {
+		// The remediation was created after it was looked up, so this call
+		// wrote neither its spec nor its status. Handle it as the existing
+		// remediation it is.
+		cmdLog.Info("The remediation was created after it was looked up, updating it instead",
+			"ComplianceRemediation.Name", rem.Name)
+		err = createOrUpdateRemediation(crClient, generated, cr, scan)
+	}
+	return err
+}
+
+// createOrUpdateRemediation creates the remediation that the scan generated, or
+// updates the existing one, and records its state and payload digests. If the
+// remediation is created after it was looked up, it returns the AlreadyExists
+// error and writes nothing.
+func createOrUpdateRemediation(crClient aggregatorCrClient, rem *compv1alpha1.ComplianceRemediation, cr *compv1alpha1.ComplianceCheckResult, scan *compv1alpha1.ComplianceScan) error {
+	crkey := getObjKey(cr.GetName(), cr.GetNamespace())
+	remLabels := getRemediationLabels(scan, rem.Spec.Current.Object)
 
 	// The state even if set in the object would have been overwritten by the call to
 	// spec update, so we keep the state separately in a variable
 	stateUpdate := compv1alpha1.RemediationPending
+	outdatedDigest := ""
 
 	remkey := getObjKey(rem.GetName(), rem.GetNamespace())
 	foundRemediation := &compv1alpha1.ComplianceRemediation{}
@@ -724,7 +762,10 @@ func handleRemediation(crClient aggregatorCrClient, rem *compv1alpha1.Compliance
 	foundRemediation.TypeMeta = rem.TypeMeta
 	cmdLog.Info("Getting ComplianceRemediation", "ComplianceRemediation.Name", crkey.Name,
 		"ComplianceRemediation.Namespace", crkey.Namespace)
-	remExists := getObjectIfFound(crClient, remkey, foundRemediation)
+	remExists, err := getObjectIfFound(crClient, remkey, foundRemediation)
+	if err != nil {
+		return fmt.Errorf("cannot get remediation %s: %w", rem.Name, err)
+	}
 	if remExists {
 		// If the remediation is already applied and the status of the check is compliant, only update
 		// the remediation if the payload differs. Let's not create remediations for checks that are passing
@@ -733,24 +774,84 @@ func handleRemediation(crClient aggregatorCrClient, rem *compv1alpha1.Compliance
 			foundRemediation.Status.ApplicationState == compv1alpha1.RemediationOutdated {
 			if !foundRemediation.RemediationPayloadDiffers(rem) {
 				cmdLog.Info("Not updating passing remediation that was the same between runs", "ComplianceRemediation.Name", foundRemediation.Name)
-				return nil
+				// The labels say which scan (and so which pool) the remediation
+				// is applied for, and the digest covers the scan. Put them back
+				// if someone changed them, so the remediation does not stay
+				// refused until the next time its payload changes.
+				if err := restoreRemediationLabels(crClient, foundRemediation, remLabels); err != nil {
+					return err
+				}
+				return syncRemediationDigests(crClient, foundRemediation, scan.Name)
 			}
 
 			// Applied remediation that differs must be updated, let's set the appropriate state
 			stateUpdate = compv1alpha1.RemediationOutdated
+			// The outdated digest is carried over from the status, never
+			// computed from the stored spec, so a payload edited by a user
+			// can't be promoted into a trusted outdated payload.
 			if foundRemediation.Status.ApplicationState == compv1alpha1.RemediationApplied {
 				// For applied remediations, the old state must be kept in the outdated field
 				// so that the admin can switch to the current state at their own pace
 				foundRemediation.Spec.Current.DeepCopyInto(&rem.Spec.Outdated)
+				outdatedDigest = foundRemediation.Status.CurrentPayloadDigest
 			} else {
 				// For remediations that were already outdated, keep the outdated data there
 				foundRemediation.Spec.Outdated.DeepCopyInto(&rem.Spec.Outdated)
+				outdatedDigest = foundRemediation.Status.OutdatedPayloadDigest
 			}
 			// The application state must be preserved or else we'd un-apply the remediation
 			// once it's updated
 			rem.Spec.Apply = foundRemediation.Spec.Apply
 			// Also label the outdated remediations so that the admin can find them
 			remLabels[compv1alpha1.OutdatedRemediationLabel] = ""
+		} else if foundRemediation.Status.ApplicationState == compv1alpha1.RemediationError &&
+			foundRemediation.Spec.Apply &&
+			goerrors.Is(foundRemediation.VerifyPayloadIntegrity(), compv1alpha1.ErrPayloadDigestMismatch) {
+			// The controller refused to act on this approved remediation because
+			// its payload or scan label changed after the operator recorded the
+			// digests, and said to rerun the scan. Keep the approval if this scan
+			// generates the payload that was approved; otherwise rerunning the
+			// scan would unapply the remediation.
+			generatedDigest, err := rem.Spec.Current.Digest(scan.Name)
+			if err != nil {
+				return fmt.Errorf("cannot compute digest for remediation %s: %w", rem.Name, err)
+			}
+			if generatedDigest == foundRemediation.Status.CurrentPayloadDigest {
+				rem.Spec.Apply = true
+				// If the outdated payload is intact, it is still the one to apply.
+				// If it was changed, it can't be restored, and the current payload
+				// is applied instead.
+				recorded := foundRemediation.Status.OutdatedPayloadDigest
+				if d, err := foundRemediation.Spec.Outdated.Digest(scan.Name); err == nil && recorded != "" && d == recorded {
+					foundRemediation.Spec.Outdated.DeepCopyInto(&rem.Spec.Outdated)
+					outdatedDigest = recorded
+					stateUpdate = compv1alpha1.RemediationOutdated
+					remLabels[compv1alpha1.OutdatedRemediationLabel] = ""
+				}
+			} else if applied, digest := appliedPayloadOfRefused(foundRemediation, scan.Name); applied != nil {
+				// This scan generates another payload than the one that was
+				// approved, and the remediation still holds, unchanged, the
+				// payload it has applied. Keep that one as the outdated
+				// payload, as for an applied remediation above: the approval
+				// stays with the payload it was given for, and the admin
+				// decides when to move to the generated one. Otherwise the
+				// remediation would be unapplied here as well.
+				rem.Spec.Apply = true
+				applied.DeepCopyInto(&rem.Spec.Outdated)
+				outdatedDigest = digest
+				stateUpdate = compv1alpha1.RemediationOutdated
+				remLabels[compv1alpha1.OutdatedRemediationLabel] = ""
+			}
+		} else if foundRemediation.Spec.Apply &&
+			foundRemediation.Status.CurrentPayloadDigest == "" &&
+			foundRemediation.Spec.Outdated.Object == nil &&
+			!foundRemediation.RemediationPayloadDiffers(rem) {
+			// An older operator created this remediation, so no digest was
+			// recorded for it, and it was approved since. The controller
+			// waits for this scan to record the digest and said to rerun the
+			// scan. Keep the approval: the scan generates the payload that
+			// was approved.
+			rem.Spec.Apply = true
 		}
 
 		// Copy resource version and other metadata needed for update
@@ -763,19 +864,131 @@ func handleRemediation(crClient aggregatorCrClient, rem *compv1alpha1.Compliance
 
 	// remediation is owned by the check
 	if err := createOrUpdateOneResult(crClient, cr, remLabels, nil, remExists, rem); err != nil {
-		return fmt.Errorf("cannot create or update remediation %s: %v", rem.Name, err)
+		return fmt.Errorf("cannot create or update remediation %s: %w", rem.Name, err)
 	}
 
-	// Update the status as needed
-	if remExists {
-		if err := updateRemediationStatus(crClient, rem, stateUpdate); err != nil {
-			return err
-		}
+	// rem now holds the payload as stored by the API server, so its digest is
+	// stable when the controller recomputes it from the stored object. This
+	// call wrote it, so the state and digests below describe it.
+	currentDigest, err := rem.Spec.Current.Digest(scan.Name)
+	if err != nil {
+		return fmt.Errorf("cannot compute digest for remediation %s: %w", rem.Name, err)
 	}
-	return nil
+
+	// Always record the digests. Before this change new remediations got
+	// their initial status from the remediation controller instead.
+	return updateRemediationStatus(crClient, rem, stateUpdate, currentDigest, outdatedDigest)
 }
 
-func updateRemediationStatus(crClient aggregatorCrClient, parsedRemediation *compv1alpha1.ComplianceRemediation, state compv1alpha1.RemediationApplicationState) error {
+// appliedPayloadOfRefused returns the payload that a remediation the controller
+// refused has applied, together with its digest, if the remediation still holds
+// that payload as the operator wrote it. It returns nil if a recorded digest
+// does not vouch for it, so a payload that was edited is never kept.
+func appliedPayloadOfRefused(found *compv1alpha1.ComplianceRemediation, scanName string) (*compv1alpha1.ComplianceRemediationPayload, string) {
+	if found.Spec.Outdated.Object != nil {
+		// A remediation with an outdated payload applies that one.
+		digest, err := found.Spec.Outdated.Digest(scanName)
+		if err != nil || digest == "" {
+			return nil, ""
+		}
+		if digest == found.Status.OutdatedPayloadDigest {
+			return &found.Spec.Outdated, digest
+		}
+		// handleRemediation moves an applied payload to spec.outdated in one
+		// call and records the digests in a second one. If it was stopped in
+		// between, the outdated payload has no digest of its own yet, and it
+		// is the payload the current digest was recorded for.
+		if found.Status.OutdatedPayloadDigest == "" && digest == found.Status.CurrentPayloadDigest {
+			return &found.Spec.Outdated, digest
+		}
+		return nil, ""
+	}
+	// Otherwise it applies its current payload, which is unchanged if the
+	// controller refused the remediation because of its scan label.
+	digest, err := found.Spec.Current.Digest(scanName)
+	if err != nil || digest == "" || digest != found.Status.CurrentPayloadDigest {
+		return nil, ""
+	}
+	return &found.Spec.Current, digest
+}
+
+// syncRemediationDigests brings the digests in the status of a remediation whose
+// payload did not change in line with its spec, without changing its application state:
+//   - A missing current digest is backfilled, for remediations created before
+//     digests existed. This is safe because the stored payload was just shown to
+//     equal the one this scan generated.
+//   - The outdated digest is cleared once there is no outdated payload. Otherwise
+//     it would keep vouching for a payload that was removed, and the
+//     controller would apply that superseded payload again if it were put back.
+//   - A missing outdated digest is backfilled if the outdated payload equals the
+//     current one, so it too is the payload this scan generated. Older
+//     operators left such copies: they marked a remediation outdated on every
+//     scan when the API server had dropped a field (for example a
+//     creationTimestamp of null) from its stored payload.
+func syncRemediationDigests(crClient aggregatorCrClient, found *compv1alpha1.ComplianceRemediation, scanName string) error {
+	stored, err := found.Spec.Current.Digest(scanName)
+	if err != nil {
+		return fmt.Errorf("cannot compute digest for remediation %s: %w", found.Name, err)
+	}
+	current := found.Status.CurrentPayloadDigest
+	if current == "" {
+		cmdLog.Info("Backfilling remediation payload digest", "ComplianceRemediation.Name", found.Name)
+		current = stored
+	}
+	outdated := found.Status.OutdatedPayloadDigest
+	if found.Spec.Outdated.Object == nil && outdated != "" {
+		cmdLog.Info("Clearing the digest of the removed outdated payload", "ComplianceRemediation.Name", found.Name)
+		outdated = ""
+	} else if found.Spec.Outdated.Object != nil && outdated == "" {
+		digest, err := found.Spec.Outdated.Digest(scanName)
+		if err != nil {
+			return fmt.Errorf("cannot compute digest for remediation %s: %w", found.Name, err)
+		}
+		if digest == stored {
+			cmdLog.Info("Backfilling the digest of an outdated payload equal to the current one", "ComplianceRemediation.Name", found.Name)
+			outdated = digest
+		}
+	}
+	if current == found.Status.CurrentPayloadDigest && outdated == found.Status.OutdatedPayloadDigest {
+		return nil
+	}
+	return updateRemediationStatus(crClient, found, found.Status.ApplicationState, current, outdated)
+}
+
+// restoreRemediationLabels sets the labels the operator generated for the
+// remediation (scan and suite) back on the stored object if they differ.
+func restoreRemediationLabels(crClient aggregatorCrClient, found *compv1alpha1.ComplianceRemediation, want map[string]string) error {
+	differs := false
+	for k, v := range want {
+		if found.Labels[k] != v {
+			differs = true
+			break
+		}
+	}
+	if !differs {
+		return nil
+	}
+	remkey := getObjKey(found.GetName(), found.GetNamespace())
+	cmdLog.Info("Restoring remediation labels", "ComplianceRemediation.Name", remkey.Name)
+	return backoff.Retry(func() error {
+		current := &compv1alpha1.ComplianceRemediation{}
+		if err := crClient.getClient().Get(context.TODO(), remkey, current); err != nil {
+			return fmt.Errorf("cannot restore remediation labels %s: %v", remkey.Name, err)
+		}
+		if current.Labels == nil {
+			current.Labels = map[string]string{}
+		}
+		for k, v := range want {
+			current.Labels[k] = v
+		}
+		if err := crClient.getClient().Update(context.TODO(), current); err != nil {
+			return fmt.Errorf("cannot restore remediation labels %s: %v", remkey.Name, err)
+		}
+		return nil
+	}, backoff.WithMaxRetries(backoff.NewExponentialBackOff(), maxRetries))
+}
+
+func updateRemediationStatus(crClient aggregatorCrClient, parsedRemediation *compv1alpha1.ComplianceRemediation, state compv1alpha1.RemediationApplicationState, currentDigest, outdatedDigest string) error {
 	remkey := getObjKey(parsedRemediation.GetName(), parsedRemediation.GetNamespace())
 	foundRemediation := &compv1alpha1.ComplianceRemediation{}
 	// Copy type metadata so dynamic client copies data correctly
@@ -789,6 +1002,8 @@ func updateRemediationStatus(crClient aggregatorCrClient, parsedRemediation *com
 		}
 		foundRemediation.Status.ErrorMessage = ""
 		foundRemediation.Status.ApplicationState = state
+		foundRemediation.Status.CurrentPayloadDigest = currentDigest
+		foundRemediation.Status.OutdatedPayloadDigest = outdatedDigest
 		err := crClient.getClient().Status().Update(context.TODO(), foundRemediation)
 		if err != nil {
 			return fmt.Errorf("cannot update remediation status %s: %v", parsedRemediation.Name, err)
@@ -802,7 +1017,9 @@ func getObjKey(name, ns string) types.NamespacedName {
 }
 
 // Returns whether or not an object exists, and updates the data in the obj.
-func getObjectIfFound(crClient aggregatorCrClient, key types.NamespacedName, obj runtimeclient.Object) bool {
+// Errors other than NotFound are retried, and returned if they persist: the
+// object may exist, so the caller must not handle it as a new one.
+func getObjectIfFound(crClient aggregatorCrClient, key types.NamespacedName, obj runtimeclient.Object) (bool, error) {
 	var found bool
 	err := backoff.Retry(func() error {
 		err := crClient.getClient().Get(context.TODO(), key, obj)
@@ -818,8 +1035,9 @@ func getObjectIfFound(crClient aggregatorCrClient, key types.NamespacedName, obj
 
 	if err != nil {
 		cmdLog.Error(err, "Couldn't get object", "Name", key.Name, "Namespace", key.Namespace)
+		return false, err
 	}
-	return found
+	return found, nil
 }
 
 func aggregator(cmd *cobra.Command, args []string) {

@@ -3,6 +3,7 @@ package manager
 import (
 	"context"
 	"fmt"
+	"time"
 
 	backoff "github.com/cenkalti/backoff/v4"
 	. "github.com/onsi/ginkgo"
@@ -21,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	compv1alpha1 "github.com/ComplianceAsCode/compliance-operator/pkg/apis/compliance/v1alpha1"
+	"github.com/ComplianceAsCode/compliance-operator/pkg/utils"
 )
 
 type aggregatorCrClientFake struct {
@@ -294,6 +296,49 @@ var _ = Describe("Aggregator Tests", func() {
 				Expect(why).To(ContainSubstring("Unable to parse version"))
 				Expect(fakerecorder.Events).To(HaveLen(1))
 			})
+		})
+	})
+
+	Context("A check whose remediation the parser did not generate", func() {
+		It("Creates the check result and reports why there is no remediation", func() {
+			scheme := getScheme()
+			scan := &compv1alpha1.ComplianceScan{
+				ObjectMeta: metav1.ObjectMeta{Name: "scan-a", Namespace: "test-ns"},
+				Status:     compv1alpha1.ComplianceScanStatus{StartTimestamp: &metav1.Time{Time: time.Now()}},
+			}
+			client := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(scan).Build()
+			fakerecorder := fakerec.NewFakeRecorder(10)
+			crClient := &aggregatorCrClientFake{
+				scheme:      scheme,
+				client:      client,
+				recorder:    fakerecorder,
+				fakevgetter: &fakeversionget{},
+			}
+			check := &compv1alpha1.ComplianceCheckResult{
+				ObjectMeta: metav1.ObjectMeta{Name: "scan-a-rule", Namespace: "test-ns"},
+				ID:         "xccdf_org.ssgproject.content_rule_rule",
+				Status:     compv1alpha1.CheckResultFail,
+				Severity:   compv1alpha1.CheckResultSeverityMedium,
+			}
+			results := []*utils.ParseResultContextItem{{
+				ParseResult: utils.ParseResult{
+					Id:               check.ID,
+					CheckResult:      check,
+					RemediationError: utils.ErrRemediationStructureChanged.Error(),
+				},
+			}}
+
+			Expect(createResults(crClient, scan, results)).To(Succeed())
+
+			Expect(client.Get(context.TODO(), runtimeclient.ObjectKeyFromObject(check), &compv1alpha1.ComplianceCheckResult{})).To(Succeed())
+			rems := &compv1alpha1.ComplianceRemediationList{}
+			Expect(client.List(context.TODO(), rems)).To(Succeed())
+			Expect(rems.Items).To(BeEmpty())
+			Expect(fakerecorder.Events).To(HaveLen(1))
+			event := <-fakerecorder.Events
+			Expect(event).To(ContainSubstring("Warning CannotRemediate"))
+			Expect(event).To(ContainSubstring("scan-a-rule"))
+			Expect(event).To(ContainSubstring(utils.ErrRemediationStructureChanged.Error()))
 		})
 	})
 })

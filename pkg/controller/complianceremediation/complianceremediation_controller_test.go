@@ -41,7 +41,7 @@ var _ = Describe("Testing complianceremediation controller", func() {
 
 	itShouldNotReconcile := func() {
 		It("should not reconcile the remediation", func() {
-			err := reconciler.reconcileRemediation(remediationinstance, logger)
+			err := reconcileTrusted(reconciler, remediationinstance, logger)
 			Expect(err).ToNot(BeNil())
 		})
 	}
@@ -168,7 +168,7 @@ var _ = Describe("Testing complianceremediation controller", func() {
 			It("should reconcile the current remediation", func() {
 				By("running a reconcile loop")
 
-				err := reconciler.reconcileRemediation(remediationinstance, logger)
+				err := reconcileTrusted(reconciler, remediationinstance, logger)
 				Expect(err).To(BeNil())
 
 				By("the remediation should be applied")
@@ -246,7 +246,7 @@ var _ = Describe("Testing complianceremediation controller", func() {
 
 			It("should reconcile the current remediation", func() {
 				By("running a reconcile loop")
-				err := reconciler.reconcileRemediation(remediationinstance, logger)
+				err := reconcileTrusted(reconciler, remediationinstance, logger)
 				Expect(err).To(BeNil())
 				By("the remediation should be applied")
 				foundCM := &corev1.ConfigMap{}
@@ -261,7 +261,7 @@ var _ = Describe("Testing complianceremediation controller", func() {
 				Expect(err).ToNot(HaveOccurred())
 				Expect(rem2.Spec.Apply).To(BeTrue())
 
-				err = reconciler.reconcileRemediation(rem2, logger)
+				err = reconcileTrusted(reconciler, rem2, logger)
 				Expect(err).To(BeNil())
 
 				foundCM2 := &corev1.ConfigMap{}
@@ -297,7 +297,7 @@ var _ = Describe("Testing complianceremediation controller", func() {
 			It("should reconcile the current remediation", func() {
 				By("running a reconcile loop")
 
-				err := reconciler.reconcileRemediation(remediationinstance, logger)
+				err := reconcileTrusted(reconciler, remediationinstance, logger)
 				Expect(err).To(BeNil())
 
 				By("the remediation should be applied")
@@ -337,7 +337,7 @@ var _ = Describe("Testing complianceremediation controller", func() {
 			It("should reconcile the current remediation", func() {
 				By("running a reconcile loop")
 
-				err := reconciler.reconcileRemediation(remediationinstance, logger)
+				err := reconcileTrusted(reconciler, remediationinstance, logger)
 				Expect(err).To(BeNil())
 
 				By("the remediation should be applied")
@@ -404,7 +404,7 @@ var _ = Describe("Testing complianceremediation controller", func() {
 			It("should reconcile the current remediation", func() {
 				By("running a reconcile loop")
 
-				err := reconciler.reconcileRemediation(remediationinstance, logger)
+				err := reconcileTrusted(reconciler, remediationinstance, logger)
 				Expect(err).To(BeNil())
 
 				By("the remediation should be applied")
@@ -523,7 +523,7 @@ var _ = Describe("Testing complianceremediation controller", func() {
 			It("should reconcile the current remediation", func() {
 				By("running a reconcile loop")
 
-				err := reconciler.reconcileRemediation(remediationinstance, logger)
+				err := reconcileTrusted(reconciler, remediationinstance, logger)
 				Expect(err).To(BeNil())
 
 				By("the remediation should be applied")
@@ -537,7 +537,7 @@ var _ = Describe("Testing complianceremediation controller", func() {
 				err = reconciler.Client.Update(context.TODO(), remediationinstance)
 				Expect(err).NotTo(HaveOccurred())
 
-				err = reconciler.reconcileRemediation(remediationinstance, logger)
+				err = reconcileTrusted(reconciler, remediationinstance, logger)
 				Expect(err).To(BeNil())
 
 				By("should not return a NotFound error")
@@ -595,7 +595,7 @@ var _ = Describe("Testing complianceremediation controller", func() {
 			It("should reconcile the outdated remediation", func() {
 				By("running a reconcile loop")
 
-				err := reconciler.reconcileRemediation(remediationinstance, logger)
+				err := reconcileTrusted(reconciler, remediationinstance, logger)
 				Expect(err).To(BeNil())
 				By("the outdated remediation should be applied")
 				foundCM := &corev1.ConfigMap{}
@@ -820,7 +820,7 @@ var _ = Describe("Testing complianceremediation controller", func() {
 				It("should do nothing", func() {
 					By("running a reconcile loop")
 
-					err := reconciler.reconcileRemediation(remediationinstance, logger)
+					err := reconcileTrusted(reconciler, remediationinstance, logger)
 					Expect(err).To(BeNil())
 
 					By("the remediation should not be applied")
@@ -871,7 +871,7 @@ var _ = Describe("Testing complianceremediation controller", func() {
 
 					By("then running a reconcile loop")
 
-					err = reconciler.reconcileRemediation(remediationinstance, logger)
+					err = reconcileTrusted(reconciler, remediationinstance, logger)
 					Expect(err).To(BeNil())
 
 					By("the remediation should be un-applied")
