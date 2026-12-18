@@ -7,6 +7,7 @@ import (
 	"io/ioutil"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -343,12 +344,16 @@ func (r *ReconcileComplianceScan) unauthorizedScanReason(scan *compv1alpha1.Comp
 	return "", nil
 }
 
-// refuseScan ends a scan with an error, without running it.
+// refuseScan ends a scan with an error, without running it. It deletes the
+// pods that the scan started before it was refused, e.g. before an upgrade.
 func (r *ReconcileComplianceScan) refuseScan(scan *compv1alpha1.ComplianceScan, reason string, logger logr.Logger) error {
 	if scan.Status.Phase == compv1alpha1.PhaseDone && scan.Status.ErrorMessage == reason {
 		return nil
 	}
 	logger.Info("Refusing the scan", "reason", reason)
+	if err := r.deletePodsOfScan(scan); err != nil {
+		return err
+	}
 	r.Recorder.Event(scan, corev1.EventTypeWarning, "ScanNotAuthorized", reason)
 	scanCopy := scan.DeepCopy()
 	scanCopy.Status.Phase = compv1alpha1.PhaseDone
@@ -361,6 +366,38 @@ func (r *ReconcileComplianceScan) refuseScan(scan *compv1alpha1.ComplianceScan, 
 	}
 	r.Metrics.IncComplianceScanStatus(scanCopy.Name, scanCopy.Status)
 	return nil
+}
+
+// deletePodsOfScan deletes the scanner, platform and aggregator pods started
+// for a scan. Same-named scans of other namespaces have pods of the same names
+// and labels; the --namespace argument of a pod tells which scan it runs for.
+func (r *ReconcileComplianceScan) deletePodsOfScan(scan *compv1alpha1.ComplianceScan) error {
+	pods := &corev1.PodList{}
+	if err := r.Client.List(context.TODO(), pods, client.InNamespace(common.GetComplianceOperatorNamespace()),
+		client.MatchingLabels{compv1alpha1.ComplianceScanLabel: scan.Name}); err != nil {
+		return err
+	}
+	for i := range pods.Items {
+		if !podRunsForNamespace(&pods.Items[i], scan.Namespace) {
+			continue
+		}
+		if err := r.Client.Delete(context.TODO(), &pods.Items[i]); err != nil && !errors.IsNotFound(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+func podRunsForNamespace(pod *corev1.Pod, ns string) bool {
+	arg := "--namespace=" + ns
+	for _, containers := range [][]corev1.Container{pod.Spec.InitContainers, pod.Spec.Containers} {
+		for i := range containers {
+			if slices.Contains(containers[i].Command, arg) || slices.Contains(containers[i].Args, arg) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (r *ReconcileComplianceScan) notifyUseOfDeprecatedProfile(instance *compv1alpha1.ComplianceScan, logger logr.Logger) error {
