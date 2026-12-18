@@ -98,12 +98,22 @@ var _ = Describe("The tenant namespace policy", func() {
 			Expect(common.IsRestrictedTenantNamespace(tenantNs)).To(BeFalse())
 			Expect(common.TenantRestrictionNote()).To(BeEmpty())
 		})
+
+		It("has tenant namespaces use the content of the operator namespace only while they are restricted", func() {
+			common.SetBuiltinRolesWriteAccess(true, nil)
+			Expect(common.UsesOperatorNamespaceContent(tenantNs)).To(BeTrue())
+			common.SetBuiltinRolesWriteAccess(false, nil)
+			Expect(common.UsesOperatorNamespaceContent(tenantNs)).To(BeFalse())
+			common.SetBuiltinRolesWriteAccess(true, nil)
+			Expect(common.UsesOperatorNamespaceContent(tenantNs)).To(BeTrue())
+		})
 	})
 
 	It("always restricts tenant namespaces when restricted", func() {
 		Expect(common.SetTenantNamespacePolicy("restricted")).To(Equal(common.TenantNamespacePolicyRestricted))
 		common.SetBuiltinRolesWriteAccess(false, nil)
 		Expect(common.IsRestrictedTenantNamespace(tenantNs)).To(BeTrue())
+		Expect(common.UsesOperatorNamespaceContent(tenantNs)).To(BeTrue())
 		Expect(common.TenantRestrictionNote()).To(And(
 			ContainSubstring("because TENANT_NAMESPACE_POLICY=restricted."),
 			ContainSubstring("set TENANT_NAMESPACE_POLICY to auto or unrestricted")))
@@ -116,10 +126,11 @@ var _ = Describe("The tenant namespace policy", func() {
 		Expect(common.TenantRestrictionNote()).To(ContainSubstring(`TENANT_NAMESPACE_POLICY="off" is not one of auto, restricted and unrestricted`))
 	})
 
-	It("never restricts tenant namespaces when unrestricted", func() {
+	It("never restricts tenant namespaces when unrestricted, and lets them use their own content", func() {
 		common.SetTenantNamespacePolicy("unrestricted")
 		common.SetBuiltinRolesWriteAccess(true, nil)
 		Expect(common.IsRestrictedTenantNamespace(tenantNs)).To(BeFalse())
+		Expect(common.UsesOperatorNamespaceContent(tenantNs)).To(BeFalse())
 		Expect(common.TenantRestrictionNote()).To(BeEmpty())
 	})
 
@@ -129,6 +140,7 @@ var _ = Describe("The tenant namespace policy", func() {
 		common.SetTenantNamespacesWatched(false)
 		Expect(common.IsTenantNamespace(tenantNs)).To(BeFalse())
 		Expect(common.IsRestrictedTenantNamespace(tenantNs)).To(BeFalse())
+		Expect(common.UsesOperatorNamespaceContent(tenantNs)).To(BeFalse())
 		common.SetTenantNamespacesWatched(true)
 		Expect(common.IsRestrictedTenantNamespace(tenantNs)).To(BeTrue())
 	})
@@ -138,11 +150,54 @@ var _ = Describe("The tenant namespace policy", func() {
 			common.SetTenantNamespacePolicy(value)
 			common.SetBuiltinRolesWriteAccess(writable, nil)
 			Expect(common.IsRestrictedTenantNamespace(opNs)).To(BeFalse())
+			Expect(common.UsesOperatorNamespaceContent(opNs)).To(BeFalse())
 		},
 		table.Entry("auto, roles can write", "auto", true),
 		table.Entry("restricted", "restricted", false),
 		table.Entry("unknown value", "off", false),
 		table.Entry("unrestricted", "unrestricted", true),
+	)
+
+	It("tells how to use other content, and why tenant namespaces are restricted", func() {
+		common.SetBuiltinRolesWriteAccess(true, nil)
+		Expect(common.OperatorNamespaceContentNote("acme")).To(And(
+			ContainSubstring("a cluster administrator creates ProfileBundle acme with that content in namespace "+opNs+
+				"; the scans of tenant namespaces then use it."),
+			ContainSubstring("Tenant namespaces are restricted because the built-in edit/admin roles can write Compliance Operator resources."),
+			ContainSubstring("turn off OLM role aggregation")))
+	})
+
+	table.DescribeTable("tells whether an object is as it was while tenant namespaces were restricted",
+		func(restrictedGeneration, generation int64, want bool) {
+			Expect(common.ChangedWhileRestricted(restrictedGeneration, generation)).To(Equal(want))
+		},
+		table.Entry("nothing recorded", int64(0), int64(1), false),
+		table.Entry("unchanged since", int64(2), int64(2), true),
+		table.Entry("changed since", int64(2), int64(3), false),
+		table.Entry("re-created since", int64(2), int64(1), false),
+	)
+
+	It("tells what to do about an object changed while tenant namespaces were restricted", func() {
+		Expect(common.ChangedWhileRestrictedNote("change it")).To(And(
+			ContainSubstring("wrote while those were restricted doesn't take effect when the restriction lifts"),
+			HaveSuffix("To use it, change it.")))
+	})
+
+	table.DescribeTable("records what tenant namespaces had while restricted only while it is sure they are",
+		func(value string, checked, writable bool, readErr error, want bool) {
+			common.SetTenantNamespacePolicy(value)
+			if checked {
+				common.SetBuiltinRolesWriteAccess(writable, readErr)
+			}
+			Expect(common.RecordWhileRestricted()).To(Equal(want))
+		},
+		table.Entry("auto, roles can write", "auto", true, true, nil, true),
+		table.Entry("auto, roles can't write", "auto", true, false, nil, false),
+		table.Entry("auto, roles not checked yet", "auto", false, false, nil, false),
+		table.Entry("auto, roles couldn't be read", "auto", true, false, errors.New("forbidden"), false),
+		table.Entry("restricted", "restricted", true, false, nil, true),
+		table.Entry("unknown value", "off", true, false, nil, false),
+		table.Entry("unrestricted", "unrestricted", true, true, nil, false),
 	)
 
 	It("maps a change to the objects of tenant namespaces", func() {

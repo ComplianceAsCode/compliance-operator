@@ -166,6 +166,9 @@ func TestWorkloadNeedsUpdateDetectsCELContentFileChange(t *testing.T) {
 	deplFromNoCEL := &appsv1.Deployment{
 		Spec: appsv1.DeploymentSpec{
 			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{
+					Labels: map[string]string{profileBundleNamespaceLabel: pbNoCEL.Namespace},
+				},
 				Spec: corev1.PodSpec{
 					InitContainers: []corev1.Container{
 						{

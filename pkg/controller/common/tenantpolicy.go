@@ -263,6 +263,72 @@ func TenantRestrictionNote() string {
 	return fmt.Sprintf("Tenant namespaces are restricted because %s. %s", reason, how)
 }
 
+// UsesOperatorNamespaceContent returns whether ns is a tenant namespace that
+// uses the content of the operator namespace: its scans and bindings take
+// their content from the ProfileBundle of the same name in the operator
+// namespace, and its own ProfileBundles are only parsed if they have that
+// content or the operator's default content image. This holds while tenant
+// namespaces are restricted. Otherwise tenant namespaces use their own
+// ProfileBundles, except those refused while tenant namespaces were
+// restricted that haven't changed since (see ChangedWhileRestricted).
+func UsesOperatorNamespaceContent(ns string) bool {
+	return IsRestrictedTenantNamespace(ns)
+}
+
+// OperatorNamespaceContentNote says, for messages, how the scans of tenant
+// namespaces can run other content than that of the ProfileBundle named bundle
+// in the operator namespace while tenant namespaces are restricted, and why
+// they are.
+func OperatorNamespaceContentNote(bundle string) string {
+	return fmt.Sprintf("For other content, a cluster administrator creates ProfileBundle %s with that content in namespace %s; "+
+		"the scans of tenant namespaces then use it. %s",
+		bundle, GetComplianceOperatorNamespace(), TenantRestrictionNote())
+}
+
+// RecordWhileRestricted returns whether the operator records, in the status of
+// the objects of tenant namespaces, what it refuses or holds back while they
+// are restricted (see ChangedWhileRestricted). It does while they are
+// restricted because TENANT_NAMESPACE_POLICY=restricted, or because the
+// built-in roles can write Compliance Operator resources. While it can't tell
+// whether the roles can, because they couldn't be read or weren't checked yet,
+// or while the variable has an unknown value, tenant namespaces are
+// restricted, but nothing new is recorded: a passing failure, or a mistake,
+// would otherwise leave what tenants wrote inert long after.
+func RecordWhileRestricted() bool {
+	s := tenantPolicy
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	restricted, _ := s.restrictionLocked()
+	if !restricted {
+		return false
+	}
+	if s.policy == TenantNamespacePolicyRestricted {
+		// Not for an unknown value, which is a mistake.
+		return s.value == string(TenantNamespacePolicyRestricted)
+	}
+	return s.rolesChecked && s.rolesErr == nil && s.rolesWritable
+}
+
+// ChangedWhileRestricted returns whether an object of a tenant namespace is
+// still as it was when the operator recorded, in its status, what it refused
+// or held back while tenant namespaces were restricted: restrictedGeneration
+// is the metadata.generation recorded then (0 if none), and generation the
+// one it has now. Such an object must not take effect when the restriction
+// lifts: the users of the namespace could write it then. Changing it, or
+// deleting and re-creating it, gives it another generation; only the operator
+// writes status, so they can't clear the record otherwise.
+func ChangedWhileRestricted(restrictedGeneration, generation int64) bool {
+	return restrictedGeneration != 0 && restrictedGeneration == generation
+}
+
+// ChangedWhileRestrictedNote says, for messages about an object for which
+// ChangedWhileRestricted holds, why the operator doesn't use it and that
+// doing change lets it use the object.
+func ChangedWhileRestrictedNote(change string) string {
+	return fmt.Sprintf("What the users of tenant namespaces wrote while those were restricted doesn't take effect when the "+
+		"restriction lifts. To use it, %s.", change)
+}
+
 // subscribeTenantRestrictionChanges returns a channel that gets an event when
 // the decision whether tenant namespaces are restricted changes.
 func subscribeTenantRestrictionChanges() <-chan event.GenericEvent {

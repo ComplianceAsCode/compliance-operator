@@ -190,7 +190,8 @@ var _ = Describe("Testing scansettingbinding controller", func() {
 			Roles: []string{"master", "worker"},
 		}
 
-		objs = append(objs, ssb, pBundleRhcos, profRhcosE8, tpRhcosE8, scratchTP, suite, setting)
+		// The binding is created by each context, with a name.
+		objs = append(objs, pBundleRhcos, profRhcosE8, tpRhcosE8, scratchTP, suite, setting)
 
 		cscheme := scheme.Scheme
 		err := apis.AddToScheme(cscheme)
@@ -386,11 +387,14 @@ var _ = Describe("Testing scansettingbinding controller", func() {
 				Expect(scan.ContentImage).To(Equal("ghcr.io/complianceascode/k8scontent:latest"))
 			}
 
-			// A binding in another namespace must not be picked up for this bundle.
+			// A binding in another namespace (a tenant namespace) takes its
+			// content from the bundles of the operator namespace, so it is
+			// picked up for this bundle too.
 			other := ssb.DeepCopy()
 			other.ResourceVersion = ""
 			other.Namespace = "another-namespace"
 			Expect(reconciler.Client.Create(context.TODO(), other)).To(Succeed())
+			otherKey := types.NamespacedName{Namespace: other.Namespace, Name: other.Name}
 
 			pBundleRhcos.Spec.ContentImage = "registry.example.com/content:v2"
 			Expect(reconciler.Client.Update(context.TODO(), pBundleRhcos)).To(Succeed())
@@ -399,11 +403,16 @@ var _ = Describe("Testing scansettingbinding controller", func() {
 			// manager reconciles what the mapper returns.
 			mapper := &profileBundleMapper{reconciler.Client}
 			requests := mapper.Map(context.TODO(), pBundleRhcos)
-			Expect(requests).To(ConsistOf(reconcile.Request{NamespacedName: key}))
-			for _, req := range requests {
-				_, err := reconciler.Reconcile(context.TODO(), req)
-				Expect(err).To(BeNil())
+			Expect(requests).To(ConsistOf(reconcile.Request{NamespacedName: key}, reconcile.Request{NamespacedName: otherKey}))
+			// The other binding has no profiles to resolve in this test.
+			_, err = reconciler.Reconcile(context.TODO(), reconcile.Request{NamespacedName: key})
+			Expect(err).To(BeNil())
+
+			// A bundle in a tenant namespace only concerns the bindings there.
+			tenantBundle := &compv1alpha1.ProfileBundle{
+				ObjectMeta: v1.ObjectMeta{Name: pBundleRhcos.Name, Namespace: other.Namespace},
 			}
+			Expect(mapper.Map(context.TODO(), tenantBundle)).To(ConsistOf(reconcile.Request{NamespacedName: otherKey}))
 
 			Expect(reconciler.Client.Get(context.TODO(), key, suite)).To(Succeed())
 			Expect(suite.Spec.Scans).To(HaveLen(2))

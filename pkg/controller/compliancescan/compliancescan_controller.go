@@ -87,6 +87,11 @@ func add(mgr manager.Manager, r reconcile.Reconciler) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("compliancescan-controller").
 		For(&compv1alpha1.ComplianceScan{}).
+		// Which scans may run in tenant namespaces depends on whether they
+		// are restricted.
+		WatchesRawSource(common.TenantRestrictionSource(mgr.GetClient(), func() client.ObjectList {
+			return &compv1alpha1.ComplianceScanList{}
+		})).
 		Complete(r)
 }
 
@@ -415,11 +420,16 @@ func (r *ReconcileComplianceScan) checkContentInputs(instance *compv1alpha1.Comp
 		return contentAccepted, "", nil
 	}
 
-	matchingPBs, err := r.matchingProfileBundles(instance)
+	matchingPBs, tenantNote, err := r.matchingProfileBundles(instance)
 	if err != nil {
 		return contentRejected, "", err
 	}
 	if len(matchingPBs) == 0 {
+		if tenantNote != "" {
+			return contentRejected, fmt.Sprintf(
+				"contentImage %q / content %q does not match any ProfileBundle that scans in this namespace may use. %s",
+				instance.Spec.ContentImage, instance.Spec.Content, tenantNote), nil
+		}
 		return contentRejected, fmt.Sprintf(
 			"contentImage %q / content %q does not match any ProfileBundle; "+
 				"create a ProfileBundle for this content before running the scan",
@@ -441,10 +451,14 @@ func (r *ReconcileComplianceScan) checkContentInputs(instance *compv1alpha1.Comp
 		return contentPending, fmt.Sprintf("%s%s to be parsed; the scan continues once a matching ProfileBundle is VALID",
 			contentWaitPrefix, strings.Join(parsing, ", ")), nil
 	}
-	return contentRejected, fmt.Sprintf(
+	msg := fmt.Sprintf(
 		"contentImage %q / content %q matches no VALID ProfileBundle (%s); "+
 			"fix the ProfileBundle before running the scan",
-		instance.Spec.ContentImage, instance.Spec.Content, strings.Join(notValid, ", ")), nil
+		instance.Spec.ContentImage, instance.Spec.Content, strings.Join(notValid, ", "))
+	if tenantNote != "" {
+		msg += ". " + tenantNote
+	}
+	return contentRejected, msg, nil
 }
 
 // scanRunsContentImage returns whether the pods of the scan run spec.contentImage.
@@ -499,20 +513,33 @@ func (r *ReconcileComplianceScan) rejectScan(instance *compv1alpha1.ComplianceSc
 	return nil
 }
 
-// matchingProfileBundles returns the ProfileBundles in the scan's own namespace
-// whose content image and content file both match the scan's. It is the single
-// source of truth for "this scan's content was provisioned by the operator",
-// used both by the content check (to refuse a content image that no
-// ProfileBundle provides) and by notifyUseOfDeprecatedProfile (to locate the
-// scan's Profile).
+// matchingProfileBundles returns the ProfileBundles whose content image and
+// content file both match the scan's, among those whose content the scan may
+// run. It is the single source of truth for "this scan's content was
+// provisioned by the operator", used both by the content check (to refuse a
+// content image that no ProfileBundle provides) and by
+// notifyUseOfDeprecatedProfile (to locate the scan's Profile).
 //
-// The scan's namespace is used (not the operator install namespace) because in
-// Single/MultiNamespace installs the operator creates its default ProfileBundles
-// in each watched namespace, alongside the scans; the two are always co-located.
-func (r *ReconcileComplianceScan) matchingProfileBundles(instance *compv1alpha1.ComplianceScan) ([]compv1alpha1.ProfileBundle, error) {
+// A scan in the operator namespace may run the content of the bundles in its
+// namespace. While tenant namespaces are restricted, a scan in a tenant
+// namespace may only run the content of the bundles in the operator namespace,
+// which the users of the tenant namespace can't change; otherwise it runs the
+// content of the bundles in its own namespace, as in the operator namespace.
+// For a scan that uses the operator namespace's content, the returned note
+// explains this for messages.
+func (r *ReconcileComplianceScan) matchingProfileBundles(instance *compv1alpha1.ComplianceScan) ([]compv1alpha1.ProfileBundle, string, error) {
+	ns := instance.Namespace
+	note := ""
+	if common.UsesOperatorNamespaceContent(instance.Namespace) {
+		ns = common.GetComplianceOperatorNamespace()
+		note = fmt.Sprintf("While tenant namespaces are restricted, their scans run only the content of the ProfileBundles in namespace %s. "+
+			"For other content, a cluster administrator creates a ProfileBundle with that content in namespace %s, "+
+			"with the name of the ProfileBundle of the scan's profile. %s",
+			common.GetComplianceOperatorNamespace(), common.GetComplianceOperatorNamespace(), common.TenantRestrictionNote())
+	}
 	pbs := &compv1alpha1.ProfileBundleList{}
-	if err := r.Client.List(context.TODO(), pbs, client.InNamespace(instance.Namespace)); err != nil {
-		return nil, err
+	if err := r.Client.List(context.TODO(), pbs, client.InNamespace(ns)); err != nil {
+		return nil, "", err
 	}
 	var matches []compv1alpha1.ProfileBundle
 	for _, pb := range pbs.Items {
@@ -520,14 +547,14 @@ func (r *ReconcileComplianceScan) matchingProfileBundles(instance *compv1alpha1.
 			matches = append(matches, pb)
 		}
 	}
-	return matches, nil
+	return matches, note, nil
 }
 
 func (r *ReconcileComplianceScan) notifyUseOfDeprecatedProfile(instance *compv1alpha1.ComplianceScan, logger logr.Logger) error {
 	profile := &compv1alpha1.Profile{}
 	tp := &compv1alpha1.TailoredProfile{}
 	// The Profile to check: the first of these that exists.
-	var profileNames []string
+	var profileNames []types.NamespacedName
 
 	if instance.Spec.ScannerType == compv1alpha1.ScannerTypeCEL {
 		tailoredProfiles := &compv1alpha1.TailoredProfileList{}
@@ -574,7 +601,7 @@ func (r *ReconcileComplianceScan) notifyUseOfDeprecatedProfile(instance *compv1a
 			return nil
 		}
 		// The extends field references a profile by its full name
-		profileNames = []string{tp.Spec.Extends}
+		profileNames = []types.NamespacedName{{Name: tp.Spec.Extends, Namespace: instance.Namespace}}
 	} else {
 		// We first find the ProfileBundles matching the scan's spec, then we get the profile that matches the scan's Profile ID.
 		// We do this because a profile ID is not unique across all PBs, but is unique withing a PB.
@@ -584,7 +611,7 @@ func (r *ReconcileComplianceScan) notifyUseOfDeprecatedProfile(instance *compv1a
 		// Advanced users still could create Suites and Scans with arbitrary names, and that is exactly what we do in our tests.
 		// The suite controller labels the scans it creates for a Profile with that Profile's name,
 		// and we check that Profile first.
-		matchingPBs, err := r.matchingProfileBundles(instance)
+		matchingPBs, _, err := r.matchingProfileBundles(instance)
 		if err != nil {
 			logger.Error(err, "Could not list ProfileBundles")
 			return err
@@ -593,11 +620,12 @@ func (r *ReconcileComplianceScan) notifyUseOfDeprecatedProfile(instance *compv1a
 		for _, pb := range matchingPBs {
 			// This is the full profile name,
 			// taking into account the possiblity of an 'upstream-' prefix in the PB.
-			name := pb.Name + "-" + xccdfProfileName
-			if name == instance.GetLabels()[compv1alpha1.ProfileNameLabel] {
-				profileNames = append([]string{name}, profileNames...)
+			// A Profile is in the namespace of its bundle.
+			key := types.NamespacedName{Name: pb.Name + "-" + xccdfProfileName, Namespace: pb.Namespace}
+			if key.Name == instance.GetLabels()[compv1alpha1.ProfileNameLabel] {
+				profileNames = append([]types.NamespacedName{key}, profileNames...)
 			} else {
-				profileNames = append(profileNames, name)
+				profileNames = append(profileNames, key)
 			}
 		}
 		if len(profileNames) == 0 {
@@ -611,8 +639,8 @@ func (r *ReconcileComplianceScan) notifyUseOfDeprecatedProfile(instance *compv1a
 	}
 
 	var err error
-	for _, name := range profileNames {
-		if err = r.Client.Get(context.TODO(), types.NamespacedName{Name: name, Namespace: instance.Namespace}, profile); err == nil {
+	for _, key := range profileNames {
+		if err = r.Client.Get(context.TODO(), key, profile); err == nil {
 			break
 		}
 	}

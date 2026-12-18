@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/ComplianceAsCode/compliance-operator/pkg/apis/compliance/v1alpha1"
+	"github.com/ComplianceAsCode/compliance-operator/pkg/controller/common"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -23,7 +24,9 @@ import (
 // is rejected.
 //
 // All bindings of the namespace are enqueued: one that uses another bundle
-// generates the same suite as before and leaves it alone.
+// generates the same suite as before and leaves it alone. The bindings of
+// tenant namespaces take their content from the bundles of the operator
+// namespace, so a bundle there enqueues the bindings of all namespaces.
 type profileBundleMapper struct {
 	client.Client
 }
@@ -31,8 +34,12 @@ type profileBundleMapper struct {
 func (s *profileBundleMapper) Map(ctx context.Context, obj client.Object) []reconcile.Request {
 	var requests []reconcile.Request
 
+	var opts []client.ListOption
+	if common.IsTenantNamespace(obj.GetNamespace()) {
+		opts = append(opts, client.InNamespace(obj.GetNamespace()))
+	}
 	ssbList := v1alpha1.ScanSettingBindingList{}
-	if err := s.List(ctx, &ssbList, client.InNamespace(obj.GetNamespace())); err != nil {
+	if err := s.List(ctx, &ssbList, opts...); err != nil {
 		return requests
 	}
 

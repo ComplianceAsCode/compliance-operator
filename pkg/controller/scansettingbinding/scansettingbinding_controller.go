@@ -79,6 +79,11 @@ func add(mgr manager.Manager, r reconcile.Reconciler) error {
 		Watches(&compliancev1alpha1.TailoredProfile{}, handler.EnqueueRequestsFromMapFunc(tpMapper.Map)).
 		Watches(&compliancev1alpha1.ProfileBundle{}, handler.EnqueueRequestsFromMapFunc(pbMapper.Map),
 			builder.WithPredicates(profileBundleContentChanged())).
+		// The bindings of tenant namespaces take their content from the
+		// operator namespace while tenant namespaces are restricted.
+		WatchesRawSource(common.TenantRestrictionSource(mgr.GetClient(), func() client.ObjectList {
+			return &compliancev1alpha1.ScanSettingBindingList{}
+		})).
 		Complete(r)
 }
 
@@ -441,6 +446,10 @@ func newCompScanFromBindingProfile(r *ReconcileScanSettingBinding, instance *com
 		return nil, "", err
 	}
 
+	if err := r.useTrustedContent(instance, parsedProfReference); err != nil {
+		return nil, "", err
+	}
+
 	scan, platform, err := profileReferenceToScan(parsedProfReference)
 	if err != nil {
 		r.Eventf(
@@ -451,6 +460,57 @@ func newCompScanFromBindingProfile(r *ReconcileScanSettingBinding, instance *com
 	}
 
 	return scan, platform, nil
+}
+
+// useTrustedContent makes a binding in a tenant namespace take its content
+// from the ProfileBundle of the same name in the operator namespace while
+// tenant namespaces are restricted. Anyone who can edit the bundles of the
+// tenant namespace could otherwise choose the content image that scans run. The bundle of the binding's namespace only names the content to use;
+// its Profiles and Rules still select what to check. In the operator
+// namespace, the binding takes the content of its own namespace's bundle.
+func (r *ReconcileScanSettingBinding) useTrustedContent(instance *compliancev1alpha1.ScanSettingBinding, ref *profileReference) error {
+	if ref.profileBundle == nil {
+		// CEL profiles run no content image.
+		return nil
+	}
+	if !common.UsesOperatorNamespaceContent(instance.Namespace) {
+		return nil
+	}
+	name := ref.profileBundle.GetName()
+	anchor := &compliancev1alpha1.ProfileBundle{}
+	err := r.Client.Get(context.TODO(), types.NamespacedName{Name: name, Namespace: common.GetComplianceOperatorNamespace()}, anchor)
+	if errors.IsNotFound(err) {
+		msg := fmt.Sprintf("ProfileBundle %s can't be used in namespace %s: while tenant namespaces are restricted, they use "+
+			"the content of the ProfileBundle of the same name in namespace %s, and there is none. %s",
+			name, instance.Namespace, common.GetComplianceOperatorNamespace(), common.OperatorNamespaceContentNote(name))
+		return r.untrustedContentError(instance, msg)
+	} else if err != nil {
+		return err
+	}
+	obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(anchor)
+	if err != nil {
+		return err
+	}
+	ref.profileBundle = &unstructured.Unstructured{Object: obj}
+	ref.profileBundle.SetGroupVersionKind(newCmpv1Alpha1Gvk("ProfileBundle"))
+	return nil
+}
+
+// untrustedContentError returns an error that marks the binding invalid with
+// msg. The binding is not requeued: a change of the bundles reconciles it
+// again.
+func (r *ReconcileScanSettingBinding) untrustedContentError(instance *compliancev1alpha1.ScanSettingBinding, msg string) error {
+	return common.NewRetriableCtrlErrorWithCustomHandler(func() (reconcile.Result, error) {
+		cond := instance.Status.Conditions.GetCondition("Ready")
+		if instance.Status.Phase == compliancev1alpha1.ScanSettingBindingPhaseInvalid && cond != nil && cond.Message == msg {
+			return reconcile.Result{}, nil
+		}
+		r.Eventf(instance, corev1.EventTypeWarning, "UntrustedContent", "%s", msg)
+		ssb := instance.DeepCopy()
+		ssb.Status.SetConditionInvalid(msg)
+		ssb.Status.Phase = compliancev1alpha1.ScanSettingBindingPhaseInvalid
+		return reconcile.Result{}, r.Client.Status().Update(context.TODO(), ssb)
+	}, "%s", msg)
 }
 
 type profileReference struct {
