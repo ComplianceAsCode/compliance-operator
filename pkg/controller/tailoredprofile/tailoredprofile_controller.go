@@ -3,6 +3,7 @@ package tailoredprofile
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -65,6 +66,11 @@ func add(mgr manager.Manager, r reconcile.Reconciler) error {
 		Watches(&cmpv1alpha1.Variable{}, handler.EnqueueRequestsFromMapFunc(varMapper.Map)).
 		Watches(&cmpv1alpha1.Rule{}, handler.EnqueueRequestsFromMapFunc(ruleMapper.Map)).
 		Watches(&cmpv1alpha1.CustomRule{}, handler.EnqueueRequestsFromMapFunc(customRuleMapper.Map)).
+		// Which values the TailoredProfiles of a tenant namespace may set
+		// depends on whether tenant namespaces are restricted.
+		WatchesRawSource(common.TenantRestrictionSource(mgr.GetClient(), func() client.ObjectList {
+			return &cmpv1alpha1.TailoredProfileList{}
+		})).
 		Complete(r)
 }
 
@@ -836,6 +842,8 @@ func (r *ReconcileTailoredProfile) getVariablesFromSelections(tp *cmpv1alpha1.Ta
 		variables[setValue.Name] = setValue.Value
 	}
 
+	restricted := common.IsRestrictedTenantNamespace(tp.Namespace)
+
 	// Second pass: Retrieve Variables from cluster and set their values
 	// Variables are processed in random order (map iteration)
 	variableList := make([]*cmpv1alpha1.Variable, 0, len(variables))
@@ -856,6 +864,14 @@ func (r *ReconcileTailoredProfile) getVariablesFromSelections(tp *cmpv1alpha1.Ta
 				variable.GetName(), pb.GetName())
 		}
 
+		if restricted {
+			trusted, err := r.trustedVariable(varName, value)
+			if err != nil {
+				return nil, err
+			}
+			variable = trusted
+		}
+
 		// try setting the variable, this also validates the value
 		if err := variable.SetValue(value); err != nil {
 			return nil, common.NewNonRetriableCtrlError("setting variable: %s", err)
@@ -864,6 +880,51 @@ func (r *ReconcileTailoredProfile) getVariablesFromSelections(tp *cmpv1alpha1.Ta
 		variableList = append(variableList, variable)
 	}
 	return variableList, nil
+}
+
+// trustedVariable returns the Variable that the value that a TailoredProfile of
+// a tenant namespace sets for the variable named name is checked against and
+// that the tailoring uses, while tenant namespaces are restricted.
+//
+// The users of such a namespace may edit its Variables, so the Variable of the
+// same name in the operator namespace, which comes from the operator's content,
+// is used instead: its XCCDF ID and type, and, if it has selections, the value
+// must be one of them or its default value.
+func (r *ReconcileTailoredProfile) trustedVariable(name, value string) (*cmpv1alpha1.Variable, error) {
+	opNs := common.GetComplianceOperatorNamespace()
+	trusted := &cmpv1alpha1.Variable{}
+	if err := r.Client.Get(context.TODO(), types.NamespacedName{Name: name, Namespace: opNs}, trusted); err != nil {
+		if kerrors.IsNotFound(err) {
+			return nil, common.NewNonRetriableCtrlError(
+				"setValues can't set variable %s: while tenant namespaces are restricted, their TailoredProfiles "+
+					"can only set the variables that namespace %s also has. %s",
+				name, opNs, common.TenantRestrictionNote())
+		}
+		return nil, err
+	}
+	if len(trusted.Selections) == 0 {
+		return trusted, nil
+	}
+	allowed := make([]string, 0, len(trusted.Selections)+1)
+	if trusted.Value != "" {
+		allowed = append(allowed, trusted.Value)
+	}
+	for _, sel := range trusted.Selections {
+		allowed = append(allowed, sel.Value)
+	}
+	for _, a := range allowed {
+		if a == value {
+			return trusted, nil
+		}
+	}
+	quoted := make([]string, len(allowed))
+	for i, a := range allowed {
+		quoted[i] = strconv.Quote(a)
+	}
+	return nil, common.NewNonRetriableCtrlError(
+		"setValues can't set variable %s to %q: while tenant namespaces are restricted, the value must be one of "+
+			"the values of Variable %s/%s: %s. %s",
+		name, value, opNs, name, strings.Join(quoted, ", "), common.TenantRestrictionNote())
 }
 
 func (r *ReconcileTailoredProfile) updateTailoredProfileStatusReady(tp *cmpv1alpha1.TailoredProfile, out metav1.Object) error {
