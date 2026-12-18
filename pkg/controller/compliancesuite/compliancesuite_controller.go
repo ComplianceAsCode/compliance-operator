@@ -276,10 +276,12 @@ func (r *ReconcileComplianceSuite) reconcileScans(suite *compv1alpha1.Compliance
 	}
 
 	// check all the scans owned by the suite and see if they are still in the spec
-	// if not, delete them
+	// if not, delete them. A suite creates its scans in its own namespace; a
+	// suite of the same name in another namespace owns the scans there.
 	scanList := &compv1alpha1.ComplianceScanList{}
 	listOpts := client.ListOptions{
 		LabelSelector: labels.SelectorFromSet(labels.Set{compv1alpha1.SuiteLabel: suite.Name}),
+		Namespace:     suite.Namespace,
 	}
 	if err := r.Client.List(context.TODO(), scanList, &listOpts); err != nil {
 		return false, err
@@ -508,12 +510,15 @@ func (r *ReconcileComplianceSuite) reconcileRemediations(suite *compv1alpha1.Com
 		return reconcile.Result{}, nil
 	}
 
-	// Get all the remediations
+	// Get all the remediations of the suite's scans, which are in the suite's
+	// namespace. Remediations of a suite of the same name in another namespace
+	// are not this suite's to apply.
 	remList := &compv1alpha1.ComplianceRemediationList{}
 	mcfgpools := &mcfgv1.MachineConfigPoolList{}
 	affectedMcfgPools := map[string]*mcfgv1.MachineConfigPool{}
 	listOpts := client.ListOptions{
 		LabelSelector: labels.SelectorFromSet(labels.Set{compv1alpha1.SuiteLabel: suite.Name}),
+		Namespace:     suite.Namespace,
 	}
 
 	if err := r.Client.List(context.TODO(), remList, &listOpts); err != nil {
