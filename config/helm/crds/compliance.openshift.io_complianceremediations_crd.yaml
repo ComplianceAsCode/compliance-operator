@@ -93,7 +93,19 @@ spec:
                 default: NotApplied
                 description: Whether the remediation is already applied or not
                 type: string
+              currentPayloadDigest:
+                description: |-
+                  SHA-256 digest of spec.current and the scan it belongs to, as written by
+                  the compliance-operator. The operator only acts on a payload whose digest
+                  matches, so a payload (or scan label) edited by anyone who can't write the
+                  status subresource is ignored.
+                type: string
               errorMessage:
+                type: string
+              outdatedPayloadDigest:
+                description: |-
+                  SHA-256 digest of spec.outdated and the scan it belongs to, as written by
+                  the compliance-operator.
                 type: string
             type: object
         type: object

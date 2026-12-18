@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/ComplianceAsCode/compliance-operator/pkg/apis/compliance/v1alpha1"
+	"github.com/ComplianceAsCode/compliance-operator/pkg/controller/common"
 	"github.com/ComplianceAsCode/compliance-operator/pkg/utils/celvalidation"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -62,8 +63,27 @@ func (r *CustomRuleReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, err
 	}
 
+	restrictedGeneration, untrustedMsg := restrictionState(rule)
+
+	if untrustedMsg != "" {
+		if rule.Status.Phase == v1alpha1.CustomRulePhaseError && rule.Status.ErrorMessage == untrustedMsg &&
+			rule.Status.ObservedGeneration == rule.Generation && rule.Status.RestrictedGeneration == restrictedGeneration {
+			return ctrl.Result{}, nil
+		}
+		log.Info("Not using a CustomRule that hasn't changed since tenant namespaces were restricted")
+		now := metav1.NewTime(time.Now())
+		rule.Status.LastValidationTime = &now
+		rule.Status.ObservedGeneration = rule.Generation
+		rule.Status.RestrictedGeneration = restrictedGeneration
+		rule.Status.Phase = v1alpha1.CustomRulePhaseError
+		rule.Status.ErrorMessage = untrustedMsg
+		// A change of the rule or of the restriction reconciles it again.
+		return ctrl.Result{}, r.Status().Update(ctx, rule)
+	}
+
 	// Check if the rule has already been validated for the current generation
-	if rule.Status.ObservedGeneration == rule.Generation && rule.Status.Phase == v1alpha1.CustomRulePhaseReady {
+	if rule.Status.ObservedGeneration == rule.Generation && rule.Status.Phase == v1alpha1.CustomRulePhaseReady &&
+		rule.Status.RestrictedGeneration == restrictedGeneration {
 		log.Info("CustomRule already validated for current generation", "generation", rule.Generation)
 		return ctrl.Result{}, nil
 	}
@@ -79,6 +99,7 @@ func (r *CustomRuleReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	now := metav1.NewTime(time.Now())
 	rule.Status.LastValidationTime = &now
 	rule.Status.ObservedGeneration = rule.Generation
+	rule.Status.RestrictedGeneration = restrictedGeneration
 
 	if validationErr != nil {
 		// Validation failed
@@ -106,10 +127,46 @@ func (r *CustomRuleReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	return ctrl.Result{}, nil
 }
 
+// restrictionState returns what status.restrictedGeneration of rule must be
+// and, if scans must not use rule, why.
+//
+// CEL scans don't run in tenant namespaces while they are restricted, so the
+// CustomRules there are recorded as they are then. Once tenant namespaces are
+// no longer restricted, a CustomRule that hasn't changed since must not take
+// effect: the users of the namespace could write it while restricted. Changing
+// it, or re-creating it, clears the record. Only the operator writes status.
+func restrictionState(rule *v1alpha1.CustomRule) (int64, string) {
+	if !common.IsTenantNamespace(rule.Namespace) {
+		return 0, ""
+	}
+	if common.IsRestrictedTenantNamespace(rule.Namespace) {
+		if !common.RecordWhileRestricted() {
+			return rule.Status.RestrictedGeneration, ""
+		}
+		return rule.Generation, ""
+	}
+	if common.ChangedWhileRestricted(rule.Status.RestrictedGeneration, rule.Generation) {
+		return rule.Status.RestrictedGeneration, UntrustedMessage(rule)
+	}
+	return 0, ""
+}
+
+// UntrustedMessage says why scans don't use rule, a CustomRule that hasn't
+// changed since tenant namespaces were restricted.
+func UntrustedMessage(rule *v1alpha1.CustomRule) string {
+	return fmt.Sprintf("CustomRule %s/%s is not used: tenant namespaces are no longer restricted, but the CustomRule hasn't "+
+		"changed since they were. %s", rule.Namespace, rule.Name, common.ChangedWhileRestrictedNote("change its spec, or delete and re-create it"))
+}
+
 // SetupWithManager sets up the controller with the Manager
 func (r *CustomRuleReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.CustomRule{}).
+		// Whether scans may use the CustomRules of tenant namespaces depends
+		// on whether they are restricted.
+		WatchesRawSource(common.TenantRestrictionSource(mgr.GetClient(), func() client.ObjectList {
+			return &v1alpha1.CustomRuleList{}
+		})).
 		WithOptions(controller.Options{
 			MaxConcurrentReconciles: 1, // Process one at a time for now
 		}).

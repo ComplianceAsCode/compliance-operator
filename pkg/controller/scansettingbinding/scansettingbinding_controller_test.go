@@ -190,7 +190,8 @@ var _ = Describe("Testing scansettingbinding controller", func() {
 			Roles: []string{"master", "worker"},
 		}
 
-		objs = append(objs, ssb, pBundleRhcos, profRhcosE8, tpRhcosE8, scratchTP, suite, setting)
+		// The binding is created by each context, with a name.
+		objs = append(objs, pBundleRhcos, profRhcosE8, tpRhcosE8, scratchTP, suite, setting)
 
 		cscheme := scheme.Scheme
 		err := apis.AddToScheme(cscheme)
@@ -375,6 +376,92 @@ var _ = Describe("Testing scansettingbinding controller", func() {
 				Name: profRhcosE8.Name + "-master",
 			}
 			Expect(suite.Spec.Scans).To(ConsistOf(expScanWorker, expScanMaster))
+		})
+
+		It("Should bring the suite in line when the ProfileBundle moves to another content image", func() {
+			key := types.NamespacedName{Namespace: ssb.Namespace, Name: ssb.Name}
+			_, err := reconciler.Reconcile(context.TODO(), reconcile.Request{NamespacedName: key})
+			Expect(err).To(BeNil())
+			Expect(reconciler.Client.Get(context.TODO(), key, suite)).To(Succeed())
+			for _, scan := range suite.Spec.Scans {
+				Expect(scan.ContentImage).To(Equal("ghcr.io/complianceascode/k8scontent:latest"))
+			}
+
+			// A binding in another namespace (a tenant namespace) takes its
+			// content from the bundles of the operator namespace, so it is
+			// picked up for this bundle too.
+			other := ssb.DeepCopy()
+			other.ResourceVersion = ""
+			other.Namespace = "another-namespace"
+			Expect(reconciler.Client.Create(context.TODO(), other)).To(Succeed())
+			otherKey := types.NamespacedName{Namespace: other.Namespace, Name: other.Name}
+
+			pBundleRhcos.Spec.ContentImage = "registry.example.com/content:v2"
+			Expect(reconciler.Client.Update(context.TODO(), pBundleRhcos)).To(Succeed())
+
+			// The watch on ProfileBundles hands the bundle to the mapper, and the
+			// manager reconciles what the mapper returns.
+			mapper := &profileBundleMapper{reconciler.Client}
+			requests := mapper.Map(context.TODO(), pBundleRhcos)
+			Expect(requests).To(ConsistOf(reconcile.Request{NamespacedName: key}, reconcile.Request{NamespacedName: otherKey}))
+			// The other binding has no profiles to resolve in this test.
+			_, err = reconciler.Reconcile(context.TODO(), reconcile.Request{NamespacedName: key})
+			Expect(err).To(BeNil())
+
+			// A bundle in a tenant namespace only concerns the bindings there.
+			tenantBundle := &compv1alpha1.ProfileBundle{
+				ObjectMeta: v1.ObjectMeta{Name: pBundleRhcos.Name, Namespace: other.Namespace},
+			}
+			Expect(mapper.Map(context.TODO(), tenantBundle)).To(ConsistOf(reconcile.Request{NamespacedName: otherKey}))
+
+			Expect(reconciler.Client.Get(context.TODO(), key, suite)).To(Succeed())
+			Expect(suite.Spec.Scans).To(HaveLen(2))
+			for _, scan := range suite.Spec.Scans {
+				Expect(scan.ContentImage).To(Equal("registry.example.com/content:v2"))
+				Expect(scan.Content).To(Equal(pBundleRhcos.Spec.ContentFile))
+			}
+		})
+
+		It("Should take the content image of a ProfileBundle that was deleted and created again", func() {
+			key := types.NamespacedName{Namespace: ssb.Namespace, Name: ssb.Name}
+			_, err := reconciler.Reconcile(context.TODO(), reconcile.Request{NamespacedName: key})
+			Expect(err).To(BeNil())
+
+			// The bundle is replaced by one that points at another image and has
+			// not been processed yet.
+			Expect(reconciler.Client.Delete(context.TODO(), pBundleRhcos)).To(Succeed())
+			replaced := &compv1alpha1.ProfileBundle{
+				TypeMeta:   pBundleRhcos.TypeMeta,
+				ObjectMeta: v1.ObjectMeta{Name: pBundleRhcos.Name, Namespace: pBundleRhcos.Namespace},
+				Spec: compv1alpha1.ProfileBundleSpec{
+					ContentImage: "registry.example.com/content:v2",
+					ContentFile:  pBundleRhcos.Spec.ContentFile,
+				},
+			}
+			Expect(reconciler.Client.Create(context.TODO(), replaced)).To(Succeed())
+
+			// The watch on ProfileBundles hands the new bundle to the mapper. The
+			// binding then waits for the bundle to be processed and keeps its suite.
+			requests := (&profileBundleMapper{reconciler.Client}).Map(context.TODO(), replaced)
+			Expect(requests).To(ConsistOf(reconcile.Request{NamespacedName: key}))
+			res, err := reconciler.Reconcile(context.TODO(), requests[0])
+			Expect(err).To(BeNil())
+			Expect(res.RequeueAfter).To(Equal(requeueAfterDefault))
+			Expect(reconciler.Client.Get(context.TODO(), key, suite)).To(Succeed())
+			for _, scan := range suite.Spec.Scans {
+				Expect(scan.ContentImage).To(Equal("ghcr.io/complianceascode/k8scontent:latest"))
+			}
+
+			// Once the bundle is valid, the requeued binding takes the new image.
+			replaced.Status.DataStreamStatus = compv1alpha1.DataStreamValid
+			Expect(reconciler.Client.Update(context.TODO(), replaced)).To(Succeed())
+			_, err = reconciler.Reconcile(context.TODO(), requests[0])
+			Expect(err).To(BeNil())
+			Expect(reconciler.Client.Get(context.TODO(), key, suite)).To(Succeed())
+			Expect(suite.Spec.Scans).To(HaveLen(2))
+			for _, scan := range suite.Spec.Scans {
+				Expect(scan.ContentImage).To(Equal("registry.example.com/content:v2"))
+			}
 		})
 	})
 

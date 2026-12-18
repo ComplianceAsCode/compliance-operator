@@ -55,8 +55,9 @@ func GetResultConfigMap(owner metav1.Object, configMapName, filename, nodeName s
 			Namespace:   common.GetComplianceOperatorNamespace(),
 			Annotations: annotations,
 			Labels: map[string]string{
-				compv1alpha1.ComplianceScanLabel: owner.GetName(),
-				compv1alpha1.ResultLabel:         "",
+				compv1alpha1.ComplianceScanLabel:          owner.GetName(),
+				compv1alpha1.ComplianceScanNamespaceLabel: owner.GetNamespace(),
+				compv1alpha1.ResultLabel:                  "",
 			},
 		},
 		Data: map[string]string{
@@ -65,4 +66,23 @@ func GetResultConfigMap(owner metav1.Object, configMapName, filename, nodeName s
 			"warnings":  warnings,
 		},
 	}
+}
+
+// ResultConfigMapOwnerNamespace returns the namespace of the scan that the
+// result ConfigMap cm was produced for. A ConfigMap written before results
+// carried the namespace of their scan is taken as a result of the scan of the
+// operator namespace, which was the only namespace with scans in most installs.
+func ResultConfigMapOwnerNamespace(cm metav1.Object) string {
+	if ns, ok := cm.GetLabels()[compv1alpha1.ComplianceScanNamespaceLabel]; ok {
+		return ns
+	}
+	return common.GetComplianceOperatorNamespace()
+}
+
+// IsResultConfigMapOf returns whether the result ConfigMap cm was produced for
+// the scan of the namespace scanNamespace. Result ConfigMaps are named after
+// the scan, so a scan of the same name in another namespace has ConfigMaps of
+// the same names.
+func IsResultConfigMapOf(cm metav1.Object, scanNamespace string) bool {
+	return ResultConfigMapOwnerNamespace(cm) == scanNamespace
 }

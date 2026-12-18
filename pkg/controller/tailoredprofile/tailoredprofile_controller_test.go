@@ -6,6 +6,7 @@ import (
 
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 
+	"github.com/ComplianceAsCode/compliance-operator/pkg/controller/common"
 	"github.com/ComplianceAsCode/compliance-operator/pkg/controller/metrics"
 	"github.com/ComplianceAsCode/compliance-operator/pkg/controller/metrics/metricsfakes"
 
@@ -29,7 +30,7 @@ var _ = Describe("TailoredprofileController", func() {
 
 	var (
 		ctx         = context.Background()
-		namespace   = "test-ns"
+		namespace   = common.GetComplianceOperatorNamespace()
 		profileName = "my-profile"
 		r           *ReconcileTailoredProfile
 	)

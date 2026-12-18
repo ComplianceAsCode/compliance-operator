@@ -445,6 +445,9 @@ The current supported versions of OpenShift are 4.6 and up.
 
 ## Additional documentation
 
+See [Access Control (RBAC)](rbac.md) for who should be allowed to run scans,
+approve remediations and publish content.
+
 See the [self-paced workshop](tutorials/README.md) for a hands-on tutorial,
 including advanced topics such as content building.
 

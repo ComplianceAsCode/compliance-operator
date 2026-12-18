@@ -6,6 +6,7 @@ import (
 
 	"github.com/ComplianceAsCode/compliance-operator/pkg/apis"
 	compv1alpha1 "github.com/ComplianceAsCode/compliance-operator/pkg/apis/compliance/v1alpha1"
+	"github.com/ComplianceAsCode/compliance-operator/pkg/controller/common"
 	"github.com/ComplianceAsCode/compliance-operator/pkg/controller/metrics"
 	"github.com/ComplianceAsCode/compliance-operator/pkg/controller/metrics/metricsfakes"
 	"github.com/clarketm/json"
@@ -41,7 +42,7 @@ var _ = Describe("Testing complianceremediation controller", func() {
 
 	itShouldNotReconcile := func() {
 		It("should not reconcile the remediation", func() {
-			err := reconciler.reconcileRemediation(remediationinstance, logger)
+			err := reconcileTrusted(reconciler, remediationinstance, logger)
 			Expect(err).ToNot(BeNil())
 		})
 	}
@@ -90,6 +91,7 @@ var _ = Describe("Testing complianceremediation controller", func() {
 		remediationinstance = &compv1alpha1.ComplianceRemediation{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:        "testRem",
+				Namespace:   common.GetComplianceOperatorNamespace(),
 				Labels:      testRemLabels,
 				Annotations: testRemAnnotations,
 			},
@@ -104,7 +106,8 @@ var _ = Describe("Testing complianceremediation controller", func() {
 
 		scanInstance = &compv1alpha1.ComplianceScan{
 			ObjectMeta: metav1.ObjectMeta{
-				Name: "myScan",
+				Name:      "myScan",
+				Namespace: common.GetComplianceOperatorNamespace(),
 			},
 			Spec: compv1alpha1.ComplianceScanSpec{
 				NodeSelector: nodeLabels,
@@ -168,7 +171,7 @@ var _ = Describe("Testing complianceremediation controller", func() {
 			It("should reconcile the current remediation", func() {
 				By("running a reconcile loop")
 
-				err := reconciler.reconcileRemediation(remediationinstance, logger)
+				err := reconcileTrusted(reconciler, remediationinstance, logger)
 				Expect(err).To(BeNil())
 
 				By("the remediation should be applied")
@@ -203,6 +206,7 @@ var _ = Describe("Testing complianceremediation controller", func() {
 				remediationinstance2 := &compv1alpha1.ComplianceRemediation{
 					ObjectMeta: metav1.ObjectMeta{
 						Name:        "testRem-2",
+						Namespace:   remediationinstance.Namespace,
 						Labels:      testRemLabels,
 						Annotations: testRemAnnotations,
 					},
@@ -246,7 +250,7 @@ var _ = Describe("Testing complianceremediation controller", func() {
 
 			It("should reconcile the current remediation", func() {
 				By("running a reconcile loop")
-				err := reconciler.reconcileRemediation(remediationinstance, logger)
+				err := reconcileTrusted(reconciler, remediationinstance, logger)
 				Expect(err).To(BeNil())
 				By("the remediation should be applied")
 				foundCM := &corev1.ConfigMap{}
@@ -261,7 +265,7 @@ var _ = Describe("Testing complianceremediation controller", func() {
 				Expect(err).ToNot(HaveOccurred())
 				Expect(rem2.Spec.Apply).To(BeTrue())
 
-				err = reconciler.reconcileRemediation(rem2, logger)
+				err = reconcileTrusted(reconciler, rem2, logger)
 				Expect(err).To(BeNil())
 
 				foundCM2 := &corev1.ConfigMap{}
@@ -297,7 +301,7 @@ var _ = Describe("Testing complianceremediation controller", func() {
 			It("should reconcile the current remediation", func() {
 				By("running a reconcile loop")
 
-				err := reconciler.reconcileRemediation(remediationinstance, logger)
+				err := reconcileTrusted(reconciler, remediationinstance, logger)
 				Expect(err).To(BeNil())
 
 				By("the remediation should be applied")
@@ -337,7 +341,7 @@ var _ = Describe("Testing complianceremediation controller", func() {
 			It("should reconcile the current remediation", func() {
 				By("running a reconcile loop")
 
-				err := reconciler.reconcileRemediation(remediationinstance, logger)
+				err := reconcileTrusted(reconciler, remediationinstance, logger)
 				Expect(err).To(BeNil())
 
 				By("the remediation should be applied")
@@ -404,7 +408,7 @@ var _ = Describe("Testing complianceremediation controller", func() {
 			It("should reconcile the current remediation", func() {
 				By("running a reconcile loop")
 
-				err := reconciler.reconcileRemediation(remediationinstance, logger)
+				err := reconcileTrusted(reconciler, remediationinstance, logger)
 				Expect(err).To(BeNil())
 
 				By("the remediation should be applied")
@@ -523,7 +527,7 @@ var _ = Describe("Testing complianceremediation controller", func() {
 			It("should reconcile the current remediation", func() {
 				By("running a reconcile loop")
 
-				err := reconciler.reconcileRemediation(remediationinstance, logger)
+				err := reconcileTrusted(reconciler, remediationinstance, logger)
 				Expect(err).To(BeNil())
 
 				By("the remediation should be applied")
@@ -537,7 +541,7 @@ var _ = Describe("Testing complianceremediation controller", func() {
 				err = reconciler.Client.Update(context.TODO(), remediationinstance)
 				Expect(err).NotTo(HaveOccurred())
 
-				err = reconciler.reconcileRemediation(remediationinstance, logger)
+				err = reconcileTrusted(reconciler, remediationinstance, logger)
 				Expect(err).To(BeNil())
 
 				By("should not return a NotFound error")
@@ -595,7 +599,7 @@ var _ = Describe("Testing complianceremediation controller", func() {
 			It("should reconcile the outdated remediation", func() {
 				By("running a reconcile loop")
 
-				err := reconciler.reconcileRemediation(remediationinstance, logger)
+				err := reconcileTrusted(reconciler, remediationinstance, logger)
 				Expect(err).To(BeNil())
 				By("the outdated remediation should be applied")
 				foundCM := &corev1.ConfigMap{}
@@ -640,7 +644,7 @@ var _ = Describe("Testing complianceremediation controller", func() {
 			It("should remove the outdated remediation label", func() {
 				By("running a reconcile loop")
 
-				key := types.NamespacedName{Name: remediationinstance.GetName()}
+				key := types.NamespacedName{Name: remediationinstance.GetName(), Namespace: remediationinstance.GetNamespace()}
 				req := reconcile.Request{
 					NamespacedName: key,
 				}
@@ -695,7 +699,7 @@ var _ = Describe("Testing complianceremediation controller", func() {
 				err := reconciler.Client.Update(context.TODO(), remediationinstance)
 				Expect(err).NotTo(HaveOccurred())
 
-				key := types.NamespacedName{Name: remediationinstance.GetName()}
+				key := types.NamespacedName{Name: remediationinstance.GetName(), Namespace: remediationinstance.GetNamespace()}
 				hasUpdate, err := reconciler.handleUnsetValues(remediationinstance, logger)
 				Expect(err).To(HaveOccurred())
 				Expect(hasUpdate).To(Equal(false))
@@ -739,7 +743,7 @@ var _ = Describe("Testing complianceremediation controller", func() {
 			})
 			It("should add unset-label", func() {
 				By("running a reconcile loop")
-				key := types.NamespacedName{Name: remediationinstance.GetName()}
+				key := types.NamespacedName{Name: remediationinstance.GetName(), Namespace: remediationinstance.GetNamespace()}
 				req := reconcile.Request{
 					NamespacedName: key,
 				}
@@ -755,7 +759,7 @@ var _ = Describe("Testing complianceremediation controller", func() {
 			//RemediationUnsetValueAnnotation
 			It("should add value-required value to unset-annotations", func() {
 				By("running a reconcile loop first time will add label")
-				key := types.NamespacedName{Name: remediationinstance.GetName()}
+				key := types.NamespacedName{Name: remediationinstance.GetName(), Namespace: remediationinstance.GetNamespace()}
 				req := reconcile.Request{
 					NamespacedName: key,
 				}
@@ -820,7 +824,7 @@ var _ = Describe("Testing complianceremediation controller", func() {
 				It("should do nothing", func() {
 					By("running a reconcile loop")
 
-					err := reconciler.reconcileRemediation(remediationinstance, logger)
+					err := reconcileTrusted(reconciler, remediationinstance, logger)
 					Expect(err).To(BeNil())
 
 					By("the remediation should not be applied")
@@ -871,7 +875,7 @@ var _ = Describe("Testing complianceremediation controller", func() {
 
 					By("then running a reconcile loop")
 
-					err = reconciler.reconcileRemediation(remediationinstance, logger)
+					err = reconcileTrusted(reconciler, remediationinstance, logger)
 					Expect(err).To(BeNil())
 
 					By("the remediation should be un-applied")

@@ -80,6 +80,13 @@ type CustomRuleStatus struct {
 	// ObservedGeneration represents the .metadata.generation that the status was set based upon
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// The metadata.generation of a CustomRule in a tenant namespace (a watched
+	// namespace other than the operator's) as it was while tenant namespaces
+	// were restricted. Once they no longer are, scans don't use the CustomRule
+	// until it changes. Only the operator sets it.
+	// +optional
+	RestrictedGeneration int64 `json:"restrictedGeneration,omitempty"`
 }
 
 // CustomRule phases

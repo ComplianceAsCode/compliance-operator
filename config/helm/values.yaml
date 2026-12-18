@@ -7,6 +7,11 @@
 # namespace: compliance)
 namespace: openshift-compliance
 
+# How the compliance-operator treats the watched namespaces other than its own
+# (SingleNamespace and MultiNamespace installs): auto, restricted or
+# unrestricted. See doc/rbac.md.
+tenantNamespacePolicy: auto
+
 # The default platform for the compliance-operator. Available platforms are
 # 'openshift', 'eks', 'generic', and 'unknown'.
 platform: openshift

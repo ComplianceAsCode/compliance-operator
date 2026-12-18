@@ -30,6 +30,12 @@ const ComplianceCheckCountAnnotation = "compliance.openshift.io/check-count"
 // owns the referenced object
 const ComplianceScanLabel = "compliance.openshift.io/scan-name"
 
+// ComplianceScanNamespaceLabel is the namespace of the ComplianceScan that
+// owns the referenced object. Scans of the same name in different namespaces
+// have objects of the same name in the operator namespace, so the scan name
+// alone doesn't tell whose result an object is.
+const ComplianceScanNamespaceLabel = "compliance.openshift.io/scan-namespace"
+
 // NetworkPolicyOperandLabel marks operand pods that are governed by the
 // operator-managed NetworkPolicies. It is a presence marker: the value is
 // always the empty string, and the policies select pods carrying this key. It

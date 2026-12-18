@@ -1,0 +1,59 @@
+# Configure and run compliance scans: manage ScanSettingBindings and
+# TailoredProfiles and trigger rescans. ScanSettings are READ-ONLY, so this role
+# cannot create or edit one with auto-apply enabled, and it has no write on
+# complianceremediations or compliancesuites, so it cannot approve or apply a
+# remediation.
+#
+# A ScanSettingBinding references a ScanSetting by name, which RBAC cannot
+# restrict. The operator therefore creates default-auto-apply only in the
+# operator namespace; a holder of this role bound there can still reference it.
+# Bind this role in the operator namespace only to users trusted with auto-apply.
+#
+# Rescans are requested with an annotation, but RBAC cannot limit a patch to
+# annotations, so this role can change any field of a scan. The operator checks
+# the content fields before it starts pods; the nodeSelector, however, decides
+# which pool the scan's approved MachineConfig/KubeletConfig remediations go to.
+#
+# ESCALATING role: NOT aggregated. Scans run privileged pods. Bind it with a
+# RoleBinding in the operator namespace (plus watched namespaces for
+# Single/MultiNamespace installs) only to trusted users -- never with a
+# ClusterRoleBinding and never to cluster `edit`.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: compliance-operator-scan-admin
+rules:
+- apiGroups:
+  - compliance.openshift.io
+  resources:
+  - compliancecheckresults
+  - compliancescans
+  - compliancesuites
+  - profilebundles
+  - profiles
+  - rules
+  - scansettingbindings
+  - scansettings
+  - tailoredprofiles
+  - variables
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - compliance.openshift.io
+  resources:
+  - scansettingbindings
+  - tailoredprofiles
+  verbs:
+  - create
+  - delete
+  - patch
+  - update
+- apiGroups:
+  - compliance.openshift.io
+  resources:
+  - compliancescans
+  verbs:
+  - patch
+  - update

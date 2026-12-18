@@ -107,6 +107,14 @@ type ComplianceSuiteStatus struct {
 	ErrorMessage string                        `json:"errorMessage,omitempty"`
 	// +optional
 	Conditions Conditions `json:"conditions,omitempty"`
+	// The metadata.generation of a ComplianceSuite in a tenant namespace (a
+	// watched namespace other than the operator's) whose autoApplyRemediations
+	// or autoUpdateRemediations the operator held back while tenant namespaces
+	// were restricted. Once they no longer are, the suite still doesn't apply
+	// or update remediations automatically until it changes. Only the operator
+	// sets it.
+	// +optional
+	RestrictedGeneration int64 `json:"restrictedGeneration,omitempty"`
 }
 
 // +kubebuilder:object:root=true

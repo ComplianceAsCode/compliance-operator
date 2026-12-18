@@ -87,6 +87,11 @@ func add(mgr manager.Manager, r reconcile.Reconciler) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("compliancescan-controller").
 		For(&compv1alpha1.ComplianceScan{}).
+		// Which scans may run in tenant namespaces depends on whether they
+		// are restricted.
+		WatchesRawSource(common.TenantRestrictionSource(mgr.GetClient(), func() client.ObjectList {
+			return &compv1alpha1.ComplianceScanList{}
+		})).
 		Complete(r)
 }
 
@@ -297,19 +302,533 @@ func (r *ReconcileComplianceScan) validate(instance *compv1alpha1.ComplianceScan
 		return false, nil
 	}
 
+	// The content inputs only matter when the operator is about to create a pod
+	// from them, so they are checked in the phases that launch pods (see
+	// contentInputsAreChecked) and, for the aggregator pod, right before it is
+	// created. Checking them in every phase would rewrite scans that already
+	// finished (for example right after an upgrade moved the default
+	// ProfileBundles to a new content image) to ERROR.
+	if contentInputsAreChecked(instance.Status.Phase) {
+		for _, check := range []func(*compv1alpha1.ComplianceScan) (string, error){r.checkScanName, r.checkCELScanAllowed} {
+			msg, err := check(instance)
+			if err != nil {
+				return false, err
+			}
+			if msg != "" {
+				return false, r.rejectScan(instance, msg)
+			}
+		}
+		outcome, msg, err := r.checkContentInputs(instance)
+		if err != nil {
+			return false, err
+		}
+		// Reconcile requeues a scan that validation holds back.
+		switch outcome {
+		case contentRejected:
+			return false, r.rejectScan(instance, msg)
+		case contentPending:
+			logger.Info("Waiting before launching the scan", "reason", msg)
+			return false, r.reportContentWait(instance, msg)
+		case contentAccepted:
+			if waitedForContent(instance) {
+				// The scan continues on the next pass.
+				return false, r.clearContentWait(instance)
+			}
+		}
+	}
+
 	return true, nil
+}
+
+// contentWaitPrefix starts the status message of a scan that waits for a
+// matching ProfileBundle to be parsed. The message is cleared before the scan
+// continues.
+const contentWaitPrefix = "Waiting for ProfileBundle "
+
+// reportContentWait records in the scan status why the scan waits, and emits an
+// event. Both happen only when the message changes, so a waiting scan does not
+// rewrite its status on every pass.
+func (r *ReconcileComplianceScan) reportContentWait(instance *compv1alpha1.ComplianceScan, msg string) error {
+	if instance.Status.ErrorMessage == msg {
+		return nil
+	}
+	instanceCopy := instance.DeepCopy()
+	instanceCopy.Status.ErrorMessage = msg
+	if err := r.Client.Status().Update(context.TODO(), instanceCopy); err != nil {
+		return err
+	}
+	if r.Recorder != nil {
+		r.Recorder.Event(instance, corev1.EventTypeNormal, "WaitingForProfileBundle", msg)
+	}
+	return nil
+}
+
+// waitedForContent returns whether the scan status still shows the message of
+// reportContentWait.
+func waitedForContent(instance *compv1alpha1.ComplianceScan) bool {
+	return strings.HasPrefix(instance.Status.ErrorMessage, contentWaitPrefix)
+}
+
+// clearContentWait removes the message of reportContentWait from the scan status.
+func (r *ReconcileComplianceScan) clearContentWait(instance *compv1alpha1.ComplianceScan) error {
+	instanceCopy := instance.DeepCopy()
+	instanceCopy.Status.ErrorMessage = ""
+	return r.Client.Status().Update(context.TODO(), instanceCopy)
+}
+
+// contentCheckOutcome is the decision checkContentInputs takes for a scan.
+type contentCheckOutcome int
+
+const (
+	// contentAccepted means pods may be created from the scan's content.
+	contentAccepted contentCheckOutcome = iota
+	// contentPending means the scan has to wait: a ProfileBundle for its
+	// content is still being parsed.
+	contentPending
+	// contentRejected means the scan must not run.
+	contentRejected
+)
+
+// contentInputsAreChecked returns whether a scan in the given phase is about to
+// have pods created from spec.content / spec.contentImage. A finished scan creates
+// no pods, and a rescan goes back through PENDING, so the check runs again then.
+func contentInputsAreChecked(phase compv1alpha1.ComplianceScanStatusPhase) bool {
+	return phase == compv1alpha1.PhasePending || phase == compv1alpha1.PhaseLaunching
+}
+
+// checkContentInputs validates the scan inputs that end up in the pods the
+// operator launches. Unless the scan is accepted, the returned message says why
+// it waits or is rejected.
+//
+// spec.content is interpolated into `sh -c` command lines of privileged scan
+// pods, so anything but a plain file path is rejected. spec.profile and
+// spec.rule are passed to the scanner on its command line, so anything but an
+// XCCDF ID is rejected.
+//
+// An OpenSCAP scan runs a privileged, host-mounted pod built from
+// spec.contentImage. A principal with patch on compliancescans (for example the
+// scan-admin persona role) could otherwise point an existing scan at an
+// arbitrary image. So the (contentImage, content) pair must match a
+// ProfileBundle in the scan's namespace that was parsed successfully (VALID),
+// which is how the operator's own ScanSettingBinding->suite->scan flow always
+// derives them. While a matching ProfileBundle is still being parsed (right
+// after it is created or changed, and after an operator upgrade, which has every
+// ProfileBundle parsed again), the scan waits instead of failing. A scan whose
+// only matches are not VALID is rejected.
+//
+// A scan with no contentImage has nothing to spoof. A Platform scan with the CEL
+// scanner runs the operator's own image and reads Rules from the API server, so
+// it never runs spec.contentImage and is skipped. Node scans always run the
+// content image whatever their scanner type, so they are always checked.
+//
+// The rules that a CEL scan of a tenant namespace reads from the API server
+// are checked first (see checkCELRules).
+func (r *ReconcileComplianceScan) checkContentInputs(instance *compv1alpha1.ComplianceScan) (contentCheckOutcome, string, error) {
+	if outcome, msg, err := r.checkCELRules(instance); err != nil || outcome != contentAccepted {
+		return outcome, msg, err
+	}
+	if instance.Spec.Content != "" {
+		if err := common.ValidateContentPath("spec.content", instance.Spec.Content); err != nil {
+			return contentRejected, err.Error(), nil
+		}
+	}
+	for _, id := range []struct{ field, value string }{
+		{"spec.profile", instance.Spec.Profile},
+		{"spec.rule", instance.Spec.Rule},
+	} {
+		if id.value == "" {
+			continue
+		}
+		if err := common.ValidateXCCDFID(id.field, id.value); err != nil {
+			return contentRejected, err.Error(), nil
+		}
+	}
+
+	if instance.Spec.ContentImage == "" || !scanRunsContentImage(instance) {
+		return contentAccepted, "", nil
+	}
+
+	matchingPBs, tenantNote, err := r.matchingProfileBundles(instance)
+	if err != nil {
+		return contentRejected, "", err
+	}
+	if len(matchingPBs) == 0 {
+		if tenantNote != "" {
+			return contentRejected, fmt.Sprintf(
+				"contentImage %q / content %q does not match any ProfileBundle that scans in this namespace may use. %s",
+				instance.Spec.ContentImage, instance.Spec.Content, tenantNote), nil
+		}
+		return contentRejected, fmt.Sprintf(
+			"contentImage %q / content %q does not match any ProfileBundle; "+
+				"create a ProfileBundle for this content before running the scan",
+			instance.Spec.ContentImage, instance.Spec.Content), nil
+	}
+
+	var parsing, notValid []string
+	for _, pb := range matchingPBs {
+		switch pb.Status.DataStreamStatus {
+		case compv1alpha1.DataStreamValid:
+			return contentAccepted, "", nil
+		case compv1alpha1.DataStreamPending, "":
+			parsing = append(parsing, pb.Name)
+		default:
+			notValid = append(notValid, fmt.Sprintf("%s is %s", pb.Name, pb.Status.DataStreamStatus))
+		}
+	}
+	if len(parsing) > 0 {
+		return contentPending, fmt.Sprintf("%s%s to be parsed; the scan continues once a matching ProfileBundle is VALID",
+			contentWaitPrefix, strings.Join(parsing, ", ")), nil
+	}
+	msg := fmt.Sprintf(
+		"contentImage %q / content %q matches no VALID ProfileBundle (%s); "+
+			"fix the ProfileBundle before running the scan",
+		instance.Spec.ContentImage, instance.Spec.Content, strings.Join(notValid, ", "))
+	if tenantNote != "" {
+		msg += ". " + tenantNote
+	}
+	return contentRejected, msg, nil
+}
+
+// operatorScanWithSameName returns the namespace/name of the scan of the
+// operator namespace that has the name of the scan and takes precedence over
+// it, or "".
+//
+// The pods, ConfigMaps and other objects of a scan are created in the operator
+// namespace and named after the scan, so scans of the same name in different
+// namespaces would share them. Unless the policy of tenant namespaces is
+// unrestricted, a scan of the operator namespace takes precedence over the
+// scans of the same name in tenant namespaces, whether or not tenant
+// namespaces are restricted.
+func (r *ReconcileComplianceScan) operatorScanWithSameName(instance *compv1alpha1.ComplianceScan) (string, error) {
+	if !common.IsTenantNamespace(instance.Namespace) || common.TenantNamespacesUnrestricted() {
+		return "", nil
+	}
+	key := types.NamespacedName{Name: instance.Name, Namespace: common.GetComplianceOperatorNamespace()}
+	if err := r.Client.Get(context.TODO(), key, &compv1alpha1.ComplianceScan{}); err != nil {
+		if errors.IsNotFound(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	return key.String(), nil
+}
+
+// checkScanName returns why the scan must not run because of its name, or ""
+// if it may run.
+func (r *ReconcileComplianceScan) checkScanName(instance *compv1alpha1.ComplianceScan) (string, error) {
+	opScan, err := r.operatorScanWithSameName(instance)
+	if err != nil || opScan == "" {
+		return "", err
+	}
+	opNs := common.GetComplianceOperatorNamespace()
+	return fmt.Sprintf("Scan %s has the same name and takes precedence: the pods and ConfigMaps of a scan are created "+
+		"in namespace %s and named after the scan, so a scan in a tenant namespace can't have the name of a scan of "+
+		"namespace %s. Give this scan another name; for the scans of a ScanSettingBinding, use a TailoredProfile with "+
+		"another name.", opScan, opNs, opNs), nil
+}
+
+// checkCELScanAllowed returns why the scan must not run, or "" if it may.
+//
+// The CEL scanner evaluates the rules of the scan, CustomRules included,
+// against resources of the whole cluster, which it reads with the rights of
+// the api-resource-collector service account. In a tenant namespace, the users
+// of the namespace choose these rules, so CEL scans don't run there while
+// tenant namespaces are restricted. Otherwise, the rules that a CEL scan of a
+// tenant namespace reads are checked with its content inputs (see
+// checkCELRules).
+func (r *ReconcileComplianceScan) checkCELScanAllowed(instance *compv1alpha1.ComplianceScan) (string, error) {
+	if !strings.EqualFold(string(instance.Spec.ScannerType), string(compv1alpha1.ScannerTypeCEL)) {
+		return "", nil
+	}
+	if !common.IsRestrictedTenantNamespace(instance.Namespace) {
+		return "", nil
+	}
+	return fmt.Sprintf("Scans with scannerType %s don't run in tenant namespaces while they are restricted. %s",
+		compv1alpha1.ScannerTypeCEL, common.TenantRestrictionNote()), nil
+}
+
+// celRuleRef is a rule that a CEL scan evaluates.
+type celRuleRef struct {
+	name   string
+	custom bool
+	// selectedBy says, for messages, what selects the rule for the scan.
+	selectedBy string
+	// inProfile is set for the rules that a Profile lists. The CEL scanner
+	// skips those that aren't CEL rules.
+	inProfile bool
+}
+
+// checkCELRules decides whether a CEL scan of a tenant namespace may run with
+// the rules it evaluates. The CEL scanner reads them from the API server, and
+// evaluates them against resources of the whole cluster with the rights of the
+// api-resource-collector service account: the Rules of the Profile of the scan
+// or, with a TailoredProfile, the Rules of the Profile it extends and the Rules
+// and CustomRules it enables. CEL scans of tenant namespaces don't get here
+// while those are restricted (see checkCELScanAllowed).
+//
+//   - A CustomRule that hasn't changed since tenant namespaces were restricted
+//     must not take effect once they no longer are (see the CustomRule
+//     controller), so the scan doesn't run with it.
+//   - A Rule must have been written by the parser of a VALID ProfileBundle of
+//     the namespace, which labels the Rule and owns it. The users of the
+//     namespace could write Rules while tenant namespaces were restricted. A
+//     bundle is parsed again when the restriction lifts, which writes its
+//     Rules again from its content, so the scan waits while a bundle that owns
+//     its Rules is being parsed. Rules of one's own belong in CustomRules.
+//
+// A missing TailoredProfile, Profile, Rule or CustomRule is left to the
+// scanner to report.
+func (r *ReconcileComplianceScan) checkCELRules(instance *compv1alpha1.ComplianceScan) (contentCheckOutcome, string, error) {
+	if !strings.EqualFold(string(instance.Spec.ScannerType), string(compv1alpha1.ScannerTypeCEL)) ||
+		!common.IsTenantNamespace(instance.Namespace) {
+		return contentAccepted, "", nil
+	}
+	refs, err := r.celRuleRefs(instance)
+	if err != nil {
+		return contentRejected, "", err
+	}
+	var parsing []string
+	seen := map[string]bool{}
+	for _, ref := range refs {
+		outcome, msg, err := r.checkCELRule(instance.Namespace, ref)
+		if err != nil || outcome == contentRejected {
+			return contentRejected, msg, err
+		}
+		if outcome == contentPending && !seen[msg] {
+			seen[msg] = true
+			parsing = append(parsing, msg)
+		}
+	}
+	if len(parsing) > 0 {
+		return contentPending, fmt.Sprintf("%s%s to be parsed; the scan continues once the ProfileBundles that own its Rules are VALID",
+			contentWaitPrefix, strings.Join(parsing, ", ")), nil
+	}
+	return contentAccepted, "", nil
+}
+
+// celRuleRefs returns the rules that a CEL scan evaluates, as the CEL scanner
+// selects them.
+func (r *ReconcileComplianceScan) celRuleRefs(instance *compv1alpha1.ComplianceScan) ([]celRuleRef, error) {
+	if instance.Spec.TailoringConfigMap == nil {
+		return r.profileCELRuleRefs(instance.Namespace, instance.Spec.Profile,
+			fmt.Sprintf("Profile %s lists", instance.Spec.Profile), nil)
+	}
+	tp := &compv1alpha1.TailoredProfile{}
+	if err := r.Client.Get(context.TODO(), types.NamespacedName{Name: instance.Spec.Profile, Namespace: instance.Namespace}, tp); err != nil {
+		if errors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var refs []celRuleRef
+	if tp.Spec.Extends != "" {
+		disabled := make(map[string]bool, len(tp.Spec.DisableRules))
+		for _, sel := range tp.Spec.DisableRules {
+			disabled[sel.Name] = true
+		}
+		extended, err := r.profileCELRuleRefs(instance.Namespace, tp.Spec.Extends,
+			fmt.Sprintf("Profile %s, which TailoredProfile %s extends, lists", tp.Spec.Extends, tp.Name), disabled)
+		if err != nil {
+			return nil, err
+		}
+		refs = extended
+	}
+	for _, sel := range tp.Spec.EnableRules {
+		refs = append(refs, celRuleRef{
+			name:       sel.Name,
+			custom:     sel.Kind == compv1alpha1.CustomRuleKind,
+			selectedBy: fmt.Sprintf("TailoredProfile %s enables", tp.Name),
+		})
+	}
+	return refs, nil
+}
+
+// profileCELRuleRefs returns the rules that the Profile named name in
+// namespace ns lists, except those in skip.
+func (r *ReconcileComplianceScan) profileCELRuleRefs(ns, name, selectedBy string, skip map[string]bool) ([]celRuleRef, error) {
+	profile := &compv1alpha1.Profile{}
+	if err := r.Client.Get(context.TODO(), types.NamespacedName{Name: name, Namespace: ns}, profile); err != nil {
+		if errors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var refs []celRuleRef
+	for _, rule := range profile.Rules {
+		if !skip[string(rule)] {
+			refs = append(refs, celRuleRef{name: string(rule), selectedBy: selectedBy, inProfile: true})
+		}
+	}
+	return refs, nil
+}
+
+// checkCELRule checks a rule that a CEL scan of namespace ns evaluates (see
+// checkCELRules). If the scan is rejected, the returned message says why; if
+// it waits, the message is the name of the ProfileBundle of the Rule, which is
+// being parsed.
+func (r *ReconcileComplianceScan) checkCELRule(ns string, ref celRuleRef) (contentCheckOutcome, string, error) {
+	key := types.NamespacedName{Name: ref.name, Namespace: ns}
+	if ref.custom {
+		rule := &compv1alpha1.CustomRule{}
+		if err := r.Client.Get(context.TODO(), key, rule); err != nil {
+			if errors.IsNotFound(err) {
+				return contentAccepted, "", nil
+			}
+			return contentRejected, "", err
+		}
+		if common.ChangedWhileRestricted(rule.Status.RestrictedGeneration, rule.Generation) {
+			return contentRejected, fmt.Sprintf("CustomRule %s/%s, which %s, hasn't changed since tenant namespaces were "+
+				"restricted, so the scan doesn't run with it. %s", ns, rule.Name, ref.selectedBy,
+				common.ChangedWhileRestrictedNote("change the spec of the CustomRule, or delete and re-create it, and rerun the scan")), nil
+		}
+		return contentAccepted, "", nil
+	}
+	rule := &compv1alpha1.Rule{}
+	if err := r.Client.Get(context.TODO(), key, rule); err != nil {
+		if errors.IsNotFound(err) {
+			return contentAccepted, "", nil
+		}
+		return contentRejected, "", err
+	}
+	if ref.inProfile && rule.ScannerType != compv1alpha1.ScannerTypeCEL {
+		return contentAccepted, "", nil
+	}
+	bundle := ruleBundleName(rule)
+	if bundle == "" {
+		return contentRejected, fmt.Sprintf("Rule %s/%s, which %s, isn't owned by a ProfileBundle, so the scan doesn't run with "+
+			"it: in tenant namespaces, CEL scans only use the Rules that the parser of a ProfileBundle wrote, and CustomRules. "+
+			"For a rule of your own, create a CustomRule and enable it in a TailoredProfile.", ns, rule.Name, ref.selectedBy), nil
+	}
+	pb := &compv1alpha1.ProfileBundle{}
+	if err := r.Client.Get(context.TODO(), types.NamespacedName{Name: bundle, Namespace: ns}, pb); err != nil {
+		if errors.IsNotFound(err) {
+			return contentRejected, fmt.Sprintf("Rule %s/%s, which %s, belongs to ProfileBundle %s/%s, which doesn't exist, so the "+
+				"scan doesn't run with it.", ns, rule.Name, ref.selectedBy, ns, bundle), nil
+		}
+		return contentRejected, "", err
+	}
+	switch pb.Status.DataStreamStatus {
+	case compv1alpha1.DataStreamValid:
+		return contentAccepted, "", nil
+	case compv1alpha1.DataStreamPending, "":
+		return contentPending, pb.Name, nil
+	}
+	return contentRejected, fmt.Sprintf("Rule %s/%s, which %s, belongs to ProfileBundle %s/%s, which is %s, so the scan doesn't "+
+		"run with it; see the status of the ProfileBundle.", ns, rule.Name, ref.selectedBy, ns, pb.Name, pb.Status.DataStreamStatus), nil
+}
+
+// ruleBundleName returns the name of the ProfileBundle whose parser wrote
+// rule: the bundle that its profile-bundle label names and that owns it as its
+// controller. It returns "" if there is none.
+func ruleBundleName(rule *compv1alpha1.Rule) string {
+	name := rule.Labels[compv1alpha1.ProfileBundleOwnerLabel]
+	owner := metav1.GetControllerOf(rule)
+	if name == "" || owner == nil || owner.Kind != "ProfileBundle" ||
+		owner.APIVersion != compv1alpha1.SchemeGroupVersion.String() || owner.Name != name {
+		return ""
+	}
+	return name
+}
+
+// scanRunsContentImage returns whether the pods of the scan run spec.contentImage.
+func scanRunsContentImage(instance *compv1alpha1.ComplianceScan) bool {
+	scannerType, err := instance.GetScannerTypeIfValid()
+	if err != nil {
+		// Same default as the pod construction.
+		scannerType = compv1alpha1.ScannerTypeOpenSCAP
+	}
+	scanType, err := instance.GetScanTypeIfValid()
+	if err != nil {
+		// Be conservative with an unknown scan type.
+		return true
+	}
+	return !(scanType == compv1alpha1.ScanTypePlatform && scannerType == compv1alpha1.ScannerTypeCEL)
+}
+
+// rejectScan moves the scan to DONE with an ERROR result and the given message.
+// It is a no-op if that is already what the scan records, so a rejected scan
+// does not keep rewriting its own status.
+//
+// A pending rescan request is dropped as well. The DONE handler starts a new run
+// for any scan that still carries the rescan annotation, and the PENDING handler,
+// which normally removes it, is never reached by a scan that is rejected here.
+// Left in place, the annotation would have the scan reset and rejected again
+// without end.
+func (r *ReconcileComplianceScan) rejectScan(instance *compv1alpha1.ComplianceScan, msg string) error {
+	if instance.Status.Phase == compv1alpha1.PhaseDone &&
+		instance.Status.Result == compv1alpha1.ResultError &&
+		instance.Status.ErrorMessage == msg &&
+		!instance.NeedsRescan() {
+		return nil
+	}
+	instanceCopy := instance.DeepCopy()
+	if instanceCopy.NeedsRescan() {
+		delete(instanceCopy.Annotations, compv1alpha1.ComplianceScanRescanAnnotation)
+		// Update refreshes instanceCopy, so the status below is written on top
+		// of the object without the annotation.
+		if err := r.Client.Update(context.TODO(), instanceCopy); err != nil {
+			return err
+		}
+	}
+	instanceCopy.Status.Result = compv1alpha1.ResultError
+	instanceCopy.Status.ErrorMessage = msg
+	instanceCopy.Status.Phase = compv1alpha1.PhaseDone
+	instanceCopy.Status.EndTimestamp = &metav1.Time{Time: time.Now()}
+	instanceCopy.Status.SetConditionInvalid()
+	if err := r.Client.Status().Update(context.TODO(), instanceCopy); err != nil {
+		return err
+	}
+	r.Metrics.IncComplianceScanStatus(instanceCopy.Name, instanceCopy.Status)
+	return nil
+}
+
+// matchingProfileBundles returns the ProfileBundles whose content image and
+// content file both match the scan's, among those whose content the scan may
+// run. It is the single source of truth for "this scan's content was
+// provisioned by the operator", used both by the content check (to refuse a
+// content image that no ProfileBundle provides) and by
+// notifyUseOfDeprecatedProfile (to locate the scan's Profile).
+//
+// A scan in the operator namespace may run the content of the bundles in its
+// namespace. While tenant namespaces are restricted, a scan in a tenant
+// namespace may only run the content of the bundles in the operator namespace,
+// which the users of the tenant namespace can't change; otherwise it runs the
+// content of the bundles in its own namespace, as in the operator namespace.
+// For a scan that uses the operator namespace's content, the returned note
+// explains this for messages.
+func (r *ReconcileComplianceScan) matchingProfileBundles(instance *compv1alpha1.ComplianceScan) ([]compv1alpha1.ProfileBundle, string, error) {
+	ns := instance.Namespace
+	note := ""
+	if common.UsesOperatorNamespaceContent(instance.Namespace) {
+		ns = common.GetComplianceOperatorNamespace()
+		note = fmt.Sprintf("While tenant namespaces are restricted, their scans run only the content of the ProfileBundles in namespace %s. "+
+			"For other content, a cluster administrator creates a ProfileBundle with that content in namespace %s, "+
+			"with the name of the ProfileBundle of the scan's profile. %s",
+			common.GetComplianceOperatorNamespace(), common.GetComplianceOperatorNamespace(), common.TenantRestrictionNote())
+	}
+	pbs := &compv1alpha1.ProfileBundleList{}
+	if err := r.Client.List(context.TODO(), pbs, client.InNamespace(ns)); err != nil {
+		return nil, "", err
+	}
+	var matches []compv1alpha1.ProfileBundle
+	for _, pb := range pbs.Items {
+		if pb.Spec.ContentFile == instance.Spec.Content && pb.Spec.ContentImage == instance.Spec.ContentImage {
+			matches = append(matches, pb)
+		}
+	}
+	return matches, note, nil
 }
 
 func (r *ReconcileComplianceScan) notifyUseOfDeprecatedProfile(instance *compv1alpha1.ComplianceScan, logger logr.Logger) error {
 	profile := &compv1alpha1.Profile{}
 	tp := &compv1alpha1.TailoredProfile{}
 	// The Profile to check: the first of these that exists.
-	var profileNames []string
+	var profileNames []types.NamespacedName
 
 	if instance.Spec.ScannerType == compv1alpha1.ScannerTypeCEL {
 		tailoredProfiles := &compv1alpha1.TailoredProfileList{}
 		profileGuid := instance.GetLabels()[compv1alpha1.ProfileGuidLabel]
-		if err := r.Client.List(context.TODO(), tailoredProfiles, client.InNamespace(common.GetComplianceOperatorNamespace())); err != nil {
+		if err := r.Client.List(context.TODO(), tailoredProfiles, client.InNamespace(instance.Namespace)); err != nil {
 			logger.Error(err, "Could not list TailoredProfiles", "ComplianceScan", instance.Name)
 			return err
 		}
@@ -334,7 +853,7 @@ func (r *ReconcileComplianceScan) notifyUseOfDeprecatedProfile(instance *compv1a
 		// The ComplianceScan references a TailoredProfile
 		tpName := xccdf.GetNameFromXCCDFTailoredProfileID(instance.Spec.Profile)
 
-		if err := r.Client.Get(context.TODO(), types.NamespacedName{Name: tpName, Namespace: common.GetComplianceOperatorNamespace()}, tp); err != nil {
+		if err := r.Client.Get(context.TODO(), types.NamespacedName{Name: tpName, Namespace: instance.Namespace}, tp); err != nil {
 			logger.Error(err, "Could not get TailoredProfile", "TailoredProfile", tpName, "ComplianceScan", instance.Name)
 			return err
 		}
@@ -351,10 +870,8 @@ func (r *ReconcileComplianceScan) notifyUseOfDeprecatedProfile(instance *compv1a
 			return nil
 		}
 		// The extends field references a profile by its full name
-		profileNames = []string{tp.Spec.Extends}
+		profileNames = []types.NamespacedName{{Name: tp.Spec.Extends, Namespace: instance.Namespace}}
 	} else {
-		pbs := &compv1alpha1.ProfileBundleList{}
-
 		// We first find the ProfileBundles matching the scan's spec, then we get the profile that matches the scan's Profile ID.
 		// We do this because a profile ID is not unique across all PBs, but is unique withing a PB.
 		// Several PBs can use the same content, and one that is still being parsed (or deleted) has no
@@ -363,21 +880,21 @@ func (r *ReconcileComplianceScan) notifyUseOfDeprecatedProfile(instance *compv1a
 		// Advanced users still could create Suites and Scans with arbitrary names, and that is exactly what we do in our tests.
 		// The suite controller labels the scans it creates for a Profile with that Profile's name,
 		// and we check that Profile first.
-		if err := r.Client.List(context.TODO(), pbs, client.InNamespace(common.GetComplianceOperatorNamespace())); err != nil {
+		matchingPBs, _, err := r.matchingProfileBundles(instance)
+		if err != nil {
 			logger.Error(err, "Could not list ProfileBundles")
 			return err
 		}
 		xccdfProfileName := xccdf.GetProfileNameFromID(instance.Spec.Profile)
-		for _, pb := range pbs.Items {
-			if pb.Spec.ContentFile == instance.Spec.Content && pb.Spec.ContentImage == instance.Spec.ContentImage {
-				// This is the full profile name,
-				// taking into account the possiblity of an 'upstream-' prefix in the PB.
-				name := pb.Name + "-" + xccdfProfileName
-				if name == instance.GetLabels()[compv1alpha1.ProfileNameLabel] {
-					profileNames = append([]string{name}, profileNames...)
-				} else {
-					profileNames = append(profileNames, name)
-				}
+		for _, pb := range matchingPBs {
+			// This is the full profile name,
+			// taking into account the possiblity of an 'upstream-' prefix in the PB.
+			// A Profile is in the namespace of its bundle.
+			key := types.NamespacedName{Name: pb.Name + "-" + xccdfProfileName, Namespace: pb.Namespace}
+			if key.Name == instance.GetLabels()[compv1alpha1.ProfileNameLabel] {
+				profileNames = append([]types.NamespacedName{key}, profileNames...)
+			} else {
+				profileNames = append(profileNames, key)
 			}
 		}
 		if len(profileNames) == 0 {
@@ -391,13 +908,13 @@ func (r *ReconcileComplianceScan) notifyUseOfDeprecatedProfile(instance *compv1a
 	}
 
 	var err error
-	for _, name := range profileNames {
-		if err = r.Client.Get(context.TODO(), types.NamespacedName{Name: name, Namespace: common.GetComplianceOperatorNamespace()}, profile); err == nil {
+	for _, key := range profileNames {
+		if err = r.Client.Get(context.TODO(), key, profile); err == nil {
 			break
 		}
 	}
 	if err != nil {
-		logger.Error(err, "Could not get Profile", "profiles", profileNames, "ns", common.GetComplianceOperatorNamespace())
+		logger.Error(err, "Could not get Profile", "profiles", profileNames, "ns", instance.Namespace)
 		return err
 	}
 
@@ -773,24 +1290,70 @@ func (r *ReconcileComplianceScan) phaseAggregatingHandler(h scanTypeHandler, log
 			return reconcile.Result{}, nil
 		}
 
-		logger.Info("Creating an aggregator pod for scan")
-		aggregator := r.newAggregatorPod(instance, logger)
-		if priorityClassExist, why := utils.ValidatePriorityClassExist(aggregator.Spec.PriorityClassName, r.Client); !priorityClassExist {
-			logger.Info(why, "aggregator", aggregator.Name)
-			r.Recorder.Eventf(aggregator, corev1.EventTypeWarning, "PriorityClass", why+" aggregator:"+aggregator.Name)
-			aggregator.Spec.PriorityClassName = ""
-		}
-		err = r.launchAggregatorPod(instance, aggregator, logger)
+		// The aggregator pod runs the content image too, so it is created only
+		// here, right after its content inputs are checked. The lookup reads
+		// the cache: while the cache still lists a pod that is gone, nothing is
+		// created, and the pod is checked and created again once the cache
+		// catches up.
+		aggregatorExists, err := r.aggregatorPodExists(instance)
 		if err != nil {
-			logger.Error(err, "Failed to launch aggregator pod", "aggregator", aggregator)
+			logger.Error(err, "Failed to check if the aggregator pod exists")
 			return reconcile.Result{}, err
+		}
+		if !aggregatorExists {
+			nameMsg, err := r.checkScanName(instance)
+			if err != nil {
+				return reconcile.Result{}, err
+			}
+			if nameMsg != "" {
+				logger.Info("Refusing to launch the aggregator pod", "reason", nameMsg)
+				if err := r.rejectScan(instance, nameMsg); err != nil {
+					return reconcile.Result{}, err
+				}
+				return reconcile.Result{Requeue: true}, nil
+			}
+			outcome, msg, err := r.checkContentInputs(instance)
+			if err != nil {
+				return reconcile.Result{}, err
+			}
+			switch outcome {
+			case contentRejected:
+				logger.Info("Refusing to launch the aggregator pod", "reason", msg)
+				if err := r.rejectScan(instance, msg); err != nil {
+					return reconcile.Result{}, err
+				}
+				// The DONE phase handler cleans up the scan pods on the next reconcile.
+				return reconcile.Result{Requeue: true}, nil
+			case contentPending:
+				logger.Info("Waiting before launching the aggregator pod", "reason", msg)
+				if err := r.reportContentWait(instance, msg); err != nil {
+					return reconcile.Result{}, err
+				}
+				return reconcile.Result{Requeue: true, RequeueAfter: requeueAfterDefault}, nil
+			}
+			if waitedForContent(instance) {
+				// The pod is created on the next pass.
+				return reconcile.Result{Requeue: true}, r.clearContentWait(instance)
+			}
+
+			logger.Info("Creating an aggregator pod for scan")
+			aggregator := r.newAggregatorPod(instance, logger)
+			if priorityClassExist, why := utils.ValidatePriorityClassExist(aggregator.Spec.PriorityClassName, r.Client); !priorityClassExist {
+				logger.Info(why, "aggregator", aggregator.Name)
+				r.Recorder.Eventf(aggregator, corev1.EventTypeWarning, "PriorityClass", why+" aggregator:"+aggregator.Name)
+				aggregator.Spec.PriorityClassName = ""
+			}
+			if err := r.launchAggregatorPod(instance, aggregator, logger); err != nil {
+				logger.Error(err, "Failed to launch aggregator pod", "aggregator", aggregator)
+				return reconcile.Result{}, err
+			}
 		}
 		running, err := isAggregatorRunning(r, instance, logger)
 		if errors.IsNotFound(err) {
 			// Suppress loud error message by requeueing
 			return reconcile.Result{Requeue: true, RequeueAfter: requeueAfterDefault / 2}, nil
 		} else if err != nil {
-			logger.Error(err, "Failed to check if aggregator pod is running", "aggregator", aggregator)
+			logger.Error(err, "Failed to check if aggregator pod is running", "aggregator", getAggregatorPodName(instance.Name))
 			return reconcile.Result{}, err
 		}
 
@@ -861,7 +1424,7 @@ func (r *ReconcileComplianceScan) fetchResultCounts(scan *compv1alpha1.Complianc
 	checkListOpts := client.MatchingLabels{
 		compv1alpha1.ComplianceScanLabel: scan.Name,
 	}
-	if err := r.Client.List(context.TODO(), &checkList, &checkListOpts); err != nil {
+	if err := r.Client.List(context.TODO(), &checkList, &checkListOpts, client.InNamespace(scan.Namespace)); err != nil {
 		logger.Error(err, "Cannot list the check results")
 		return 0, err
 	}
@@ -872,10 +1435,21 @@ func (r *ReconcileComplianceScan) phaseDoneHandler(h scanTypeHandler, instance *
 	var err error
 	logger.Info("Phase: Done")
 
+	// The objects named after a scan that another scan of the same name takes
+	// precedence over are that scan's, so they are left alone.
+	opScan, err := r.operatorScanWithSameName(instance)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+	cleanUp := opScan == ""
+	if !cleanUp {
+		logger.Info("Leaving the objects named after the scan to another scan of the same name", "ComplianceScan", opScan)
+	}
+
 	// the scan pods and the aggregator are done at this point and can be cleaned up
 	// unless we are running in debug mode and thus requested them to stay
 	// around for later inspection
-	if doDelete == true || instance.Spec.Debug == false || instance.NeedsRescan() {
+	if cleanUp && (doDelete == true || instance.Spec.Debug == false || instance.NeedsRescan()) {
 		// Don't try to clean up scan-type specific resources
 		// if it was an unknown scan type
 		if h != nil {
@@ -895,7 +1469,7 @@ func (r *ReconcileComplianceScan) phaseDoneHandler(h scanTypeHandler, instance *
 	// We need to remove resources before doing a re-scan
 	if doDelete || instance.NeedsRescan() {
 		logger.Info("Cleaning up scan's resources")
-		if instance.Spec.ScannerType == compv1alpha1.ScannerTypeOpenSCAP || instance.Spec.ScannerType == "" {
+		if cleanUp && (instance.Spec.ScannerType == compv1alpha1.ScannerTypeOpenSCAP || instance.Spec.ScannerType == "") {
 
 			if err := r.deleteResultServer(instance, logger); err != nil {
 				logger.Error(err, "Cannot delete result server")
@@ -930,9 +1504,11 @@ func (r *ReconcileComplianceScan) phaseDoneHandler(h scanTypeHandler, instance *
 
 		if instance.NeedsRescan() {
 
-			if err = r.deleteResultConfigMaps(instance, logger); err != nil {
-				logger.Error(err, "Cannot delete result ConfigMaps")
-				return reconcile.Result{}, err
+			if cleanUp {
+				if err = r.deleteResultConfigMaps(instance, logger); err != nil {
+					logger.Error(err, "Cannot delete result ConfigMaps")
+					return reconcile.Result{}, err
+				}
 			}
 
 			// reset phase
@@ -940,6 +1516,10 @@ func (r *ReconcileComplianceScan) phaseDoneHandler(h scanTypeHandler, instance *
 			instanceCopy := instance.DeepCopy()
 			instanceCopy.Status.Phase = compv1alpha1.PhasePending
 			instanceCopy.Status.Result = compv1alpha1.ResultNotAvailable
+			// The message belongs to the run that is over. Without this, a scan
+			// that was rejected or timed out keeps showing that error after a
+			// later run succeeded.
+			instanceCopy.Status.ErrorMessage = ""
 			instanceCopy.Status.StartTimestamp = &metav1.Time{Time: time.Now()}
 			if instance.Status.CurrentIndex == math.MaxInt64 {
 				instanceCopy.Status.CurrentIndex = 0
@@ -954,7 +1534,7 @@ func (r *ReconcileComplianceScan) phaseDoneHandler(h scanTypeHandler, instance *
 			r.Metrics.IncComplianceScanStatus(instanceCopy.Name, instanceCopy.Status)
 			return reconcile.Result{}, nil
 		}
-	} else {
+	} else if cleanUp {
 		// If we're done with the scan but we're not cleaning up just yet.
 		if (instance.Spec.RawResultStorage.Enabled != nil && *instance.Spec.RawResultStorage.Enabled) || (instance.Spec.ScannerType == compv1alpha1.ScannerTypeOpenSCAP || instance.Spec.ScannerType == "") {
 
@@ -992,14 +1572,22 @@ func (r *ReconcileComplianceScan) scanDeleteHandler(instance *compv1alpha1.Compl
 			return reconcile.Result{}, err
 		}
 
-		if err := r.deleteResultConfigMaps(scanToBeDeleted, logger); err != nil {
-			logger.Error(err, "Cannot delete result ConfigMaps")
+		opScan, err := r.operatorScanWithSameName(scanToBeDeleted)
+		if err != nil {
 			return reconcile.Result{}, err
 		}
+		// As in phaseDoneHandler, the objects named after the scan are left
+		// to the scan of the same name that takes precedence.
+		if opScan == "" {
+			if err := r.deleteResultConfigMaps(scanToBeDeleted, logger); err != nil {
+				logger.Error(err, "Cannot delete result ConfigMaps")
+				return reconcile.Result{}, err
+			}
 
-		if err := r.deleteRawResultsForScan(scanToBeDeleted); err != nil {
-			logger.Error(err, "Cannot delete raw results")
-			return reconcile.Result{}, err
+			if err := r.deleteRawResultsForScan(scanToBeDeleted); err != nil {
+				logger.Error(err, "Cannot delete raw results")
+				return reconcile.Result{}, err
+			}
 		}
 
 		// remove our finalizer from the list and update it.
@@ -1188,25 +1776,51 @@ func isPodRunning(r *ReconcileComplianceScan, podName, namespace string, timeout
 }
 
 func getPlatformScanCM(r *ReconcileComplianceScan, instance *compv1alpha1.ComplianceScan) (*corev1.ConfigMap, error) {
-	targetCM := types.NamespacedName{
-		Name:      getConfigMapForNodeName(instance.Name, PlatformScanName),
-		Namespace: common.GetComplianceOperatorNamespace(),
-	}
-
-	foundCM := &corev1.ConfigMap{}
-	err := r.Client.Get(context.TODO(), targetCM, foundCM)
-	return foundCM, err
+	return getResultCM(r, instance, getConfigMapForNodeName(instance.Name, PlatformScanName))
 }
 
 func getNodeScanCM(r *ReconcileComplianceScan, instance *compv1alpha1.ComplianceScan, nodeName string) (*corev1.ConfigMap, error) {
+	return getResultCM(r, instance, getConfigMapForNodeName(instance.Name, nodeName))
+}
+
+// foreignResultError means that a result ConfigMap of a scan was produced for
+// the scan of the same name in another namespace.
+type foreignResultError struct {
+	msg string
+}
+
+func (e *foreignResultError) Error() string {
+	return e.msg
+}
+
+func isForeignResult(err error) bool {
+	var foreign *foreignResultError
+	return goerrors.As(err, &foreign)
+}
+
+// getResultCM returns the result ConfigMap named name of the scan. If the
+// ConfigMap holds the results of the scan of the same name in another
+// namespace, it returns a foreignResultError: the result of the scan can't be
+// told, and the scan has to run again. When the policy of tenant namespaces is
+// unrestricted, the ConfigMap is returned whichever scan it holds the results
+// of, as before scans of the same name were kept apart.
+func getResultCM(r *ReconcileComplianceScan, instance *compv1alpha1.ComplianceScan, name string) (*corev1.ConfigMap, error) {
 	targetCM := types.NamespacedName{
-		Name:      getConfigMapForNodeName(instance.Name, nodeName),
+		Name:      name,
 		Namespace: common.GetComplianceOperatorNamespace(),
 	}
 
 	foundCM := &corev1.ConfigMap{}
-	err := r.Client.Get(context.TODO(), targetCM, foundCM)
-	return foundCM, err
+	if err := r.Client.Get(context.TODO(), targetCM, foundCM); err != nil {
+		return foundCM, err
+	}
+	if !common.TenantNamespacesUnrestricted() && !utils.IsResultConfigMapOf(foundCM, instance.Namespace) {
+		return foundCM, &foreignResultError{msg: fmt.Sprintf(
+			"ConfigMap %s/%s holds results of the scan of the same name in namespace %s, not of this scan; "+
+				"rerun this scan, and if this happens again, give it a name that no scan in another namespace has",
+			targetCM.Namespace, targetCM.Name, utils.ResultConfigMapOwnerNamespace(foundCM))}
+	}
+	return foundCM, nil
 }
 
 // gatherResults will iterate the nodes in the scan and get the results
@@ -1229,7 +1843,7 @@ func gatherResults(r *ReconcileComplianceScan, h scanTypeHandler) (compv1alpha1.
 		compv1alpha1.ComplianceCheckInconsistentLabel: "",
 		compv1alpha1.ComplianceScanLabel:              instance.Name,
 	}
-	if err := r.Client.List(context.TODO(), &checkList, &checkListOpts); err != nil {
+	if err := r.Client.List(context.TODO(), &checkList, &checkListOpts, client.InNamespace(instance.Namespace)); err != nil {
 		isReady = false
 	}
 	if len(checkList.Items) > 0 {

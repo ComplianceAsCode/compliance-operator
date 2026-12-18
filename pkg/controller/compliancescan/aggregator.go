@@ -9,6 +9,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	compv1alpha1 "github.com/ComplianceAsCode/compliance-operator/pkg/apis/compliance/v1alpha1"
 	"github.com/ComplianceAsCode/compliance-operator/pkg/controller/common"
@@ -16,6 +17,12 @@ import (
 )
 
 const aggregatorSA = "remediation-aggregator"
+
+// AggregatorAllNamespacesResultsFlag is the flag of the aggregator that makes
+// it take the results of the scans of the same name in every namespace, as
+// before they were kept apart. The operator passes it when the policy of
+// tenant namespaces is unrestricted.
+const AggregatorAllNamespacesResultsFlag = "all-namespaces-results"
 
 func getAggregatorPodName(scanName string) string {
 	return utils.DNSLengthName("aggregator-pod-", "aggregator-pod-%s", scanName)
@@ -33,7 +40,7 @@ func (r *ReconcileComplianceScan) newAggregatorPod(scanInstance *compv1alpha1.Co
 	falseP := false
 	trueP := true
 
-	return &corev1.Pod{
+	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      podName,
 			Namespace: common.GetComplianceOperatorNamespace(),
@@ -52,7 +59,7 @@ func (r *ReconcileComplianceScan) newAggregatorPod(scanInstance *compv1alpha1.Co
 			},
 			InitContainers: []corev1.Container{
 				{
-					Name:  "content-container",
+					Name:  utils.ContentContainerName,
 					Image: getInitContainerImage(&scanInstance.Spec, logger),
 					Command: []string{
 						"sh",
@@ -113,6 +120,13 @@ func (r *ReconcileComplianceScan) newAggregatorPod(scanInstance *compv1alpha1.Co
 			},
 		},
 	}
+	if common.TenantNamespacesUnrestricted() {
+		// As before the scans of the same name in different namespaces were
+		// kept apart.
+		pod.Spec.Containers[0].Command = append(pod.Spec.Containers[0].Command, "--"+AggregatorAllNamespacesResultsFlag)
+	}
+	utils.MountServiceAccountTokenExcept(&pod.Spec, utils.ContentContainerName)
+	return pod
 }
 
 func (r *ReconcileComplianceScan) launchAggregatorPod(scanInstance *compv1alpha1.ComplianceScan, pod *corev1.Pod, logger logr.Logger) error {
@@ -137,6 +151,19 @@ func (r *ReconcileComplianceScan) deleteAggregator(instance *compv1alpha1.Compli
 	}
 
 	return nil
+}
+
+// aggregatorPodExists returns whether the aggregator pod of the scan was already created.
+func (r *ReconcileComplianceScan) aggregatorPodExists(scanInstance *compv1alpha1.ComplianceScan) (bool, error) {
+	key := types.NamespacedName{
+		Name:      getAggregatorPodName(scanInstance.Name),
+		Namespace: common.GetComplianceOperatorNamespace(),
+	}
+	err := r.Client.Get(context.TODO(), key, &corev1.Pod{})
+	if errors.IsNotFound(err) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func isAggregatorRunning(r *ReconcileComplianceScan, scanInstance *compv1alpha1.ComplianceScan, logger logr.Logger) (bool, error) {

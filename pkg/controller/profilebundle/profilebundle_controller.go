@@ -30,15 +30,40 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 var log = logf.Log.WithName("profilebundlectrl")
 
 var oneReplica int32 = 1
+
+const (
+	// profileBundleNamespaceLabel holds the namespace of the ProfileBundle a
+	// parser workload belongs to. The workloads of all namespaces run in the
+	// operator namespace, and bundles in two namespaces can have the same name.
+	profileBundleNamespaceLabel = "profile-bundle-namespace"
+
+	// untrustedContentReason is the reason of the Ready condition of a
+	// ProfileBundle whose content the operator doesn't parse.
+	untrustedContentReason compliancev1alpha1.ConditionReason = "UntrustedContent"
+	// workloadConflictReason is the reason of the Ready condition of a
+	// ProfileBundle whose parser workload name is taken by another bundle.
+	workloadConflictReason compliancev1alpha1.ConditionReason = "WorkloadConflict"
+
+	// reparseWhenUnrestrictedAnnotation marks the parser workload of a
+	// ProfileBundle in a tenant namespace that exists while tenant namespaces
+	// are restricted. The users of the namespace can change the Profiles,
+	// Rules and Variables of the bundle then, so it is parsed again when the
+	// restriction lifts, which writes them again from its content.
+	reparseWhenUnrestrictedAnnotation = "compliance.openshift.io/reparse-when-unrestricted"
+)
 
 func (r *ReconcileProfileBundle) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
@@ -65,10 +90,67 @@ func newReconciler(mgr manager.Manager, met *metrics.Metrics, si utils.CtlplaneS
 
 // add adds a new Controller to mgr with r as the reconcile.Reconciler
 func add(mgr manager.Manager, r reconcile.Reconciler) error {
+	// Whether a bundle in a tenant namespace is parsed depends on the
+	// same-named bundle in the operator namespace, so tenant bundles are
+	// reconciled again when it changes.
+	// Which content they may parse also depends on whether tenant namespaces
+	// are restricted.
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("profilebundle-controller").
 		For(&compliancev1alpha1.ProfileBundle{}).
+		Watches(&compliancev1alpha1.ProfileBundle{},
+			handler.EnqueueRequestsFromMapFunc(tenantBundlesNamedLike(mgr.GetClient())),
+			builder.WithPredicates(operatorNamespaceBundleContentChanged())).
+		WatchesRawSource(common.TenantRestrictionSource(mgr.GetClient(), func() client.ObjectList {
+			return &compliancev1alpha1.ProfileBundleList{}
+		})).
 		Complete(r)
+}
+
+// tenantBundlesNamedLike maps a ProfileBundle to the bundles of the same name
+// in the tenant namespaces.
+func tenantBundlesNamedLike(c client.Reader) handler.MapFunc {
+	return func(ctx context.Context, obj client.Object) []reconcile.Request {
+		pbs := &compliancev1alpha1.ProfileBundleList{}
+		if err := c.List(ctx, pbs); err != nil {
+			log.Error(err, "Couldn't list the ProfileBundles named like a changed ProfileBundle", "ProfileBundle.Name", obj.GetName())
+			return nil
+		}
+		var requests []reconcile.Request
+		for _, pb := range pbs.Items {
+			if pb.Name == obj.GetName() && common.IsTenantNamespace(pb.Namespace) {
+				requests = append(requests, reconcile.Request{
+					NamespacedName: types.NamespacedName{Name: pb.Name, Namespace: pb.Namespace},
+				})
+			}
+		}
+		return requests
+	}
+}
+
+// operatorNamespaceBundleContentChanged lets through the events of
+// ProfileBundles in the operator namespace that can change which content a
+// tenant bundle of the same name may parse.
+func operatorNamespaceBundleContentChanged() predicate.Funcs {
+	inOperatorNamespace := func(obj client.Object) bool {
+		return !common.IsTenantNamespace(obj.GetNamespace())
+	}
+	return predicate.Funcs{
+		CreateFunc:  func(e event.CreateEvent) bool { return inOperatorNamespace(e.Object) },
+		DeleteFunc:  func(e event.DeleteEvent) bool { return inOperatorNamespace(e.Object) },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldPB, ok := e.ObjectOld.(*compliancev1alpha1.ProfileBundle)
+			if !ok {
+				return false
+			}
+			newPB, ok := e.ObjectNew.(*compliancev1alpha1.ProfileBundle)
+			if !ok {
+				return false
+			}
+			return inOperatorNamespace(newPB) && oldPB.Spec != newPB.Spec
+		},
+	}
 }
 
 // blank assignment to verify that ReconcileProfileBundle implements reconcile.Reconciler
@@ -86,6 +168,18 @@ type ReconcileProfileBundle struct {
 	// helps us schedule platform scans on the nodes labeled for the
 	// compliance operator's control plane
 	schedulingInfo utils.CtlplaneSchedulingInfo
+}
+
+// validateContentFiles rejects content file names that are not plain file
+// paths, since they are interpolated into a shell command in the parser pod.
+func validateContentFiles(pb *compliancev1alpha1.ProfileBundle) error {
+	if err := common.ValidateContentPath("spec.contentFile", pb.Spec.ContentFile); err != nil {
+		return err
+	}
+	if pb.Spec.CELContentFile != "" {
+		return common.ValidateContentPath("spec.celContentFile", pb.Spec.CELContentFile)
+	}
+	return nil
 }
 
 // Reconcile reads that state of the cluster for a ProfileBundle object and makes changes based on the state read
@@ -147,6 +241,45 @@ func (r *ReconcileProfileBundle) Reconcile(ctx context.Context, request reconcil
 		return reconcile.Result{}, err
 	}
 
+	// The parser runs the content image, so content that is not trusted gets
+	// no parser workload at all. This comes first, so that a workload built
+	// from an earlier spec is removed whatever else is wrong with the spec.
+	trust, err := r.checkContentTrust(instance)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+	if !trust.trusted {
+		reqLogger.Info("Not parsing untrusted content", "reason", trust.msg)
+		return reconcile.Result{}, r.refuseToParse(instance, untrustedContentReason, trust.msg, trust.restrictedGeneration, reqLogger)
+	}
+	if refusedToParse(instance, untrustedContentReason) {
+		// The content is trusted now (the same-named bundle in the operator
+		// namespace changed, tenant namespaces are no longer restricted, or
+		// the bundle changed since they were): parse it.
+		return reconcile.Result{}, r.setPendingStatus(instance, trust.restrictedGeneration)
+	}
+	if instance.Status.RestrictedGeneration != trust.restrictedGeneration {
+		pbCopy := instance.DeepCopy()
+		pbCopy.Status.RestrictedGeneration = trust.restrictedGeneration
+		// The update reconciles the bundle again.
+		return reconcile.Result{}, r.Client.Status().Update(context.TODO(), pbCopy)
+	}
+
+	// The content file names are interpolated into `sh -c` in
+	// the parser pod, so reject anything but a plain file path.
+	if pathErr := validateContentFiles(instance); pathErr != nil {
+		pbCopy := instance.DeepCopy()
+		pbCopy.Status.DataStreamStatus = compliancev1alpha1.DataStreamInvalid
+		pbCopy.Status.ErrorMessage = pathErr.Error()
+		pbCopy.Status.SetConditionInvalid()
+		if err := r.Client.Status().Update(context.TODO(), pbCopy); err != nil {
+			reqLogger.Error(err, "Couldn't update ProfileBundle status")
+			return reconcile.Result{}, err
+		}
+		// fatal until the spec is fixed; don't requeue
+		return reconcile.Result{}, nil
+	}
+
 	annotations := map[string]string{}
 	isISTag, isTagImageRef, err := r.pointsToISTag(instance.Spec.ContentImage)
 	if err != nil {
@@ -183,13 +316,38 @@ func (r *ReconcileProfileBundle) Reconcile(ctx context.Context, request reconcil
 	if err != nil && errors.IsNotFound(err) {
 		reqLogger.Info("Creating a new Workload", "Deployment.Namespace", depl.Namespace, "Deployment.Name", depl.Name)
 		depl.Annotations = annotations
+		if common.IsRestrictedTenantNamespace(instance.Namespace) {
+			depl.Annotations[reparseWhenUnrestrictedAnnotation] = "true"
+		}
 		err = r.Client.Create(context.TODO(), depl)
 		if err != nil {
 			return reconcile.Result{}, err
 		}
+		if refusedToParse(instance, workloadConflictReason) {
+			// The workload of the other bundle is gone.
+			if err := r.setPendingStatus(instance, instance.Status.RestrictedGeneration); err != nil {
+				return reconcile.Result{}, err
+			}
+		}
 
 		return reconcile.Result{Requeue: true, RequeueAfter: 10 * time.Second}, nil
 	} else if err != nil {
+		return reconcile.Result{}, err
+	}
+
+	// The workload name joins the bundle name and namespace, so two bundles
+	// can map to the same name (a-b in c, and a in b-c). Never take over the
+	// workload of another bundle.
+	if !ownsWorkload(found, instance) {
+		msg := fmt.Sprintf("The name of the parser workload %s/%s is taken by another ProfileBundle; give this ProfileBundle another name",
+			found.Namespace, found.Name)
+		reqLogger.Info("Not parsing the bundle", "reason", msg)
+		// Nothing watches the workload, so check again later whether it is gone.
+		return reconcile.Result{RequeueAfter: time.Minute}, r.setRefusedStatus(instance, workloadConflictReason, msg, instance.Status.RestrictedGeneration)
+	}
+
+	if reparse, err := r.reparseAfterRestriction(instance, found, reqLogger); reparse || err != nil {
+		// Setting the bundle to pending reconciles it again.
 		return reconcile.Result{}, err
 	}
 
@@ -207,6 +365,12 @@ func (r *ReconcileProfileBundle) Reconcile(ctx context.Context, request reconcil
 		// This should have a copy of
 		updatedDepl := found.DeepCopy()
 		updatedDepl.Spec.Template = depl.Spec.Template
+		if updatedDepl.Labels == nil {
+			updatedDepl.Labels = map[string]string{}
+		}
+		for key, val := range depl.Labels {
+			updatedDepl.Labels[key] = val
+		}
 		// Copy annotations if needed
 		for key, val := range annotations {
 			updatedDepl.Annotations[key] = val
@@ -220,9 +384,17 @@ func (r *ReconcileProfileBundle) Reconcile(ctx context.Context, request reconcil
 		return reconcile.Result{Requeue: true, RequeueAfter: 10 * time.Second}, nil
 	}
 
+	// Only the pods of this bundle's workload: a bundle of the same name in
+	// another namespace has its own workload, whose pods must not decide the
+	// status of this one.
 	labels := getWorkloadLabels(instance)
+	labels[profileBundleNamespaceLabel] = instance.Namespace
 	foundPods := &corev1.PodList{}
-	err = r.Client.List(context.TODO(), foundPods, client.MatchingLabels(labels))
+	err = r.Client.List(context.TODO(), foundPods,
+		client.InNamespace(common.GetComplianceOperatorNamespace()), client.MatchingLabels(labels))
+	if err != nil {
+		return reconcile.Result{}, err
+	}
 
 	if len(foundPods.Items) == 0 {
 		reqLogger.Info("Pod not scheduled yet. Waiting for Deployment to do it.",
@@ -307,10 +479,7 @@ func (r *ReconcileProfileBundle) Reconcile(ctx context.Context, request reconcil
 
 func (r *ReconcileProfileBundle) profileBundleDeleteHandler(pb *compliancev1alpha1.ProfileBundle, logger logr.Logger) error {
 	logger.Info("The ProfileBundle is being deleted")
-	pod := r.newWorkloadForBundle(pb, "")
-	logger.Info("Deleting profileparser workload", "Pod.Name", pod.Name)
-	err := r.Client.Delete(context.TODO(), pod)
-	if err != nil && !errors.IsNotFound(err) {
+	if err := r.deleteWorkload(pb, logger); err != nil {
 		return err
 	}
 
@@ -321,6 +490,219 @@ func (r *ReconcileProfileBundle) profileBundleDeleteHandler(pb *compliancev1alph
 		return err
 	}
 	return nil
+}
+
+// deleteWorkload deletes the parser workload of pb, if there is one and it
+// belongs to pb.
+func (r *ReconcileProfileBundle) deleteWorkload(pb *compliancev1alpha1.ProfileBundle, logger logr.Logger) error {
+	depl := r.newWorkloadForBundle(pb, "")
+	found := &appsv1.Deployment{}
+	err := r.Client.Get(context.TODO(), types.NamespacedName{Name: depl.Name, Namespace: depl.Namespace}, found)
+	if errors.IsNotFound(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if !ownsWorkload(found, pb) {
+		logger.Info("Not deleting a parser workload that belongs to another ProfileBundle", "Deployment.Name", found.Name)
+		return nil
+	}
+	logger.Info("Deleting profileparser workload", "Deployment.Name", found.Name)
+	err = r.Client.Delete(context.TODO(), found)
+	if err != nil && !errors.IsNotFound(err) {
+		return err
+	}
+	return nil
+}
+
+// contentTrust is whether the parser may run the content of a ProfileBundle.
+type contentTrust struct {
+	trusted bool
+	// msg says why the content is not trusted.
+	msg string
+	// restrictedGeneration is what status.restrictedGeneration of the bundle
+	// must be.
+	restrictedGeneration int64
+}
+
+// checkContentTrust returns whether the parser may run the content of pb.
+//
+// Bundles of the operator namespace are always parsed. While tenant
+// namespaces are restricted, they use the content of the operator namespace:
+// a ProfileBundle there is parsed only if its spec is that of the
+// ProfileBundle of the same name in the operator namespace, or its image is
+// the operator's default content image (see matchesOperatorContent). If it is
+// refused, its generation is recorded in its status (see
+// common.RecordWhileRestricted).
+//
+// Otherwise, tenant bundles are parsed, except one that is still as it was
+// when it was refused while tenant namespaces were restricted: its users could
+// have written it then, and it must not take effect when the restriction
+// lifts. It is parsed again once it changes, or is deleted and re-created,
+// and its record is then cleared. Only the operator writes status, so the
+// users of the namespace can't clear the record themselves.
+func (r *ReconcileProfileBundle) checkContentTrust(pb *compliancev1alpha1.ProfileBundle) (contentTrust, error) {
+	if !common.IsTenantNamespace(pb.Namespace) {
+		return contentTrust{trusted: true, restrictedGeneration: pb.Status.RestrictedGeneration}, nil
+	}
+	restricted := common.UsesOperatorNamespaceContent(pb.Namespace)
+	leftOver := !restricted && common.ChangedWhileRestricted(pb.Status.RestrictedGeneration, pb.Generation)
+	if !restricted && !leftOver {
+		return contentTrust{trusted: true}, nil
+	}
+	matches, why, err := r.matchesOperatorContent(pb)
+	if err != nil {
+		return contentTrust{}, err
+	}
+	switch {
+	case matches && restricted:
+		return contentTrust{trusted: true}, nil
+	case matches:
+		// Content that tenant namespaces may use even while they are
+		// restricted. The record stays: if the content of the operator
+		// namespace changes, the bundle is not parsed until it changes too.
+		return contentTrust{trusted: true, restrictedGeneration: pb.Status.RestrictedGeneration}, nil
+	case restricted:
+		recorded := pb.Status.RestrictedGeneration
+		if common.RecordWhileRestricted() {
+			recorded = pb.Generation
+		}
+		return contentTrust{msg: untrustedContentMessage(pb, why), restrictedGeneration: recorded}, nil
+	}
+	return contentTrust{msg: changedWhileRestrictedMessage(pb, why), restrictedGeneration: pb.Status.RestrictedGeneration}, nil
+}
+
+// matchesOperatorContent returns whether pb has content that tenant
+// namespaces may use while they are restricted: the spec of the ProfileBundle
+// of the same name in the operator namespace, or the operator's default
+// content image. If not, it says why for messages.
+func (r *ReconcileProfileBundle) matchesOperatorContent(pb *compliancev1alpha1.ProfileBundle) (bool, string, error) {
+	opNs := common.GetComplianceOperatorNamespace()
+	anchor := &compliancev1alpha1.ProfileBundle{}
+	err := r.Client.Get(context.TODO(), types.NamespacedName{Name: pb.Name, Namespace: opNs}, anchor)
+	if errors.IsNotFound(err) {
+		if pb.Spec.ContentImage == utils.GetComponentImage(utils.CONTENT) {
+			return true, "", nil
+		}
+		return false, fmt.Sprintf("there is no ProfileBundle %s/%s", opNs, pb.Name), nil
+	} else if err != nil {
+		return false, "", err
+	}
+	if anchor.Spec == pb.Spec || pb.Spec.ContentImage == utils.GetComponentImage(utils.CONTENT) {
+		return true, "", nil
+	}
+	return false, fmt.Sprintf("the spec of ProfileBundle %s/%s differs", opNs, pb.Name), nil
+}
+
+// untrustedContentMessage says why the content of pb is not parsed while
+// tenant namespaces are restricted.
+func untrustedContentMessage(pb *compliancev1alpha1.ProfileBundle, why string) string {
+	return fmt.Sprintf("ProfileBundle %s/%s is not parsed: while tenant namespaces are restricted, they use the content of the "+
+		"ProfileBundle of the same name in namespace %s, or of the operator's default content image, and %s. %s",
+		pb.Namespace, pb.Name, common.GetComplianceOperatorNamespace(), why, common.OperatorNamespaceContentNote(pb.Name))
+}
+
+// changedWhileRestrictedMessage says why pb is not parsed although tenant
+// namespaces are no longer restricted.
+func changedWhileRestrictedMessage(pb *compliancev1alpha1.ProfileBundle, why string) string {
+	return fmt.Sprintf("ProfileBundle %s/%s is not parsed: tenant namespaces are no longer restricted, but the bundle hasn't changed "+
+		"since its content was refused while they were (its image is not the operator's default content image, and %s). %s",
+		pb.Namespace, pb.Name, why, common.ChangedWhileRestrictedNote("change its spec, or delete and re-create it"))
+}
+
+// refuseToParse makes sure no parser runs for pb, and records why in its
+// status.
+func (r *ReconcileProfileBundle) refuseToParse(pb *compliancev1alpha1.ProfileBundle, reason compliancev1alpha1.ConditionReason, msg string,
+	restrictedGeneration int64, logger logr.Logger) error {
+	// The workload of an earlier spec would run its content again whenever
+	// its pod restarts.
+	if err := r.deleteWorkload(pb, logger); err != nil {
+		return err
+	}
+	return r.setRefusedStatus(pb, reason, msg, restrictedGeneration)
+}
+
+// setRefusedStatus marks pb INVALID with the given reason and message, and
+// sets status.restrictedGeneration, unless that is what its status already
+// says.
+func (r *ReconcileProfileBundle) setRefusedStatus(pb *compliancev1alpha1.ProfileBundle, reason compliancev1alpha1.ConditionReason, msg string,
+	restrictedGeneration int64) error {
+	cond := pb.Status.Conditions.GetCondition("Ready")
+	if pb.Status.DataStreamStatus == compliancev1alpha1.DataStreamInvalid && pb.Status.ErrorMessage == msg &&
+		cond != nil && cond.Reason == reason && pb.Status.RestrictedGeneration == restrictedGeneration {
+		return nil
+	}
+	pbCopy := pb.DeepCopy()
+	pbCopy.Status.DataStreamStatus = compliancev1alpha1.DataStreamInvalid
+	pbCopy.Status.ErrorMessage = msg
+	pbCopy.Status.RestrictedGeneration = restrictedGeneration
+	pbCopy.Status.Conditions.SetCondition(compliancev1alpha1.Condition{
+		Type:    "Ready",
+		Status:  corev1.ConditionFalse,
+		Reason:  reason,
+		Message: msg,
+	})
+	return r.Client.Status().Update(context.TODO(), pbCopy)
+}
+
+// refusedToParse returns whether the status of pb says that the operator
+// refused to parse it for the given reason.
+func refusedToParse(pb *compliancev1alpha1.ProfileBundle, reason compliancev1alpha1.ConditionReason) bool {
+	cond := pb.Status.Conditions.GetCondition("Ready")
+	return pb.Status.DataStreamStatus == compliancev1alpha1.DataStreamInvalid && cond != nil && cond.Reason == reason
+}
+
+// setPendingStatus marks pb as waiting to be parsed, and sets
+// status.restrictedGeneration.
+func (r *ReconcileProfileBundle) setPendingStatus(pb *compliancev1alpha1.ProfileBundle, restrictedGeneration int64) error {
+	pbCopy := pb.DeepCopy()
+	pbCopy.Status.DataStreamStatus = compliancev1alpha1.DataStreamPending
+	pbCopy.Status.ErrorMessage = ""
+	pbCopy.Status.RestrictedGeneration = restrictedGeneration
+	pbCopy.Status.SetConditionPending()
+	return r.Client.Status().Update(context.TODO(), pbCopy)
+}
+
+// reparseAfterRestriction has a bundle of a tenant namespace parsed again when
+// the restriction of tenant namespaces lifts, if its parser workload existed
+// while they were restricted: the users of the namespace could change the
+// Profiles, Rules and Variables of the bundle then, and parsing writes them
+// again from its content. It gets here only with content it may parse; a
+// bundle that stays inert after the lift has no parser workload.
+//
+// While tenant namespaces are restricted, the workload is marked with
+// reparseWhenUnrestrictedAnnotation. Nothing watches the workload, so depl is
+// updated in place and the reconcile goes on with it. Once tenant namespaces
+// are no longer restricted, the bundle is set to pending, which has its parser
+// restart (see Reconcile), the mark is removed, and it returns true.
+func (r *ReconcileProfileBundle) reparseAfterRestriction(pb *compliancev1alpha1.ProfileBundle, depl *appsv1.Deployment,
+	logger logr.Logger) (bool, error) {
+	if !common.IsTenantNamespace(pb.Namespace) {
+		return false, nil
+	}
+	_, marked := depl.Annotations[reparseWhenUnrestrictedAnnotation]
+	restricted := common.IsRestrictedTenantNamespace(pb.Namespace)
+	if restricted == marked {
+		return false, nil
+	}
+	if restricted {
+		logger.Info("Marking the parser workload to parse the bundle again when tenant namespaces are no longer restricted",
+			"Deployment.Name", depl.Name)
+		if depl.Annotations == nil {
+			depl.Annotations = map[string]string{}
+		}
+		depl.Annotations[reparseWhenUnrestrictedAnnotation] = "true"
+		return false, r.Client.Update(context.TODO(), depl)
+	}
+	logger.Info("Parsing the bundle again: tenant namespaces are no longer restricted")
+	// The status first: if removing the mark fails, the next pass sets it
+	// again and retries.
+	if err := r.setPendingStatus(pb, pb.Status.RestrictedGeneration); err != nil {
+		return false, err
+	}
+	updated := depl.DeepCopy()
+	delete(updated.Annotations, reparseWhenUnrestrictedAnnotation)
+	return true, r.Client.Update(context.TODO(), updated)
 }
 
 func (r *ReconcileProfileBundle) pointsToISTag(contentImageRef string) (bool, string, error) {
@@ -438,6 +820,17 @@ func getWorkloadLabels(pb *compliancev1alpha1.ProfileBundle) map[string]string {
 	}
 }
 
+// ownsWorkload returns whether the parser workload obj belongs to pb. A
+// workload created before the namespace label existed has none; with the name
+// it was looked up by, the bundle name then fixes the namespace.
+func ownsWorkload(obj metav1.Object, pb *compliancev1alpha1.ProfileBundle) bool {
+	if !hasWorkloadLabels(obj, pb) {
+		return false
+	}
+	ns, ok := obj.GetLabels()[profileBundleNamespaceLabel]
+	return !ok || ns == pb.Namespace
+}
+
 func hasWorkloadLabels(obj metav1.Object, pb *compliancev1alpha1.ProfileBundle) bool {
 	labels := obj.GetLabels()
 	if labels == nil {
@@ -464,18 +857,24 @@ func (r *ReconcileProfileBundle) newWorkloadForBundle(pb *compliancev1alpha1.Pro
 	falseP := false
 	trueP := true
 	labels := getWorkloadLabels(pb)
-	// The operand NetworkPolicy marker is added to the pod template only, not to
-	// the immutable Deployment selector.
-	podTemplateLabels := make(map[string]string, len(labels)+1)
+	// The namespace label and the operand NetworkPolicy marker are not added
+	// to the Deployment selector, which can't be changed on the workloads that
+	// exist already.
+	deploymentLabels := make(map[string]string, len(labels)+1)
 	for k, v := range labels {
+		deploymentLabels[k] = v
+	}
+	deploymentLabels[profileBundleNamespaceLabel] = pb.Namespace
+	podTemplateLabels := make(map[string]string, len(deploymentLabels)+1)
+	for k, v := range deploymentLabels {
 		podTemplateLabels[k] = v
 	}
 	podTemplateLabels[compliancev1alpha1.NetworkPolicyOperandLabel] = ""
-	return &appsv1.Deployment{
+	depl := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      pb.Name + "-" + pb.Namespace + "-pp",
 			Namespace: common.GetComplianceOperatorNamespace(),
-			Labels:    labels,
+			Labels:    deploymentLabels,
 		},
 		Spec: appsv1.DeploymentSpec{
 			Replicas: &oneReplica,
@@ -507,7 +906,7 @@ func (r *ReconcileProfileBundle) newWorkloadForBundle(pb *compliancev1alpha1.Pro
 					},
 					InitContainers: []corev1.Container{
 						{
-							Name:  "content-container",
+							Name:  utils.ContentContainerName,
 							Image: image,
 							Command: []string{
 								"sh",
@@ -625,6 +1024,8 @@ func (r *ReconcileProfileBundle) newWorkloadForBundle(pb *compliancev1alpha1.Pro
 			},
 		},
 	}
+	utils.MountServiceAccountTokenExcept(&depl.Spec.Template.Spec, utils.ContentContainerName)
+	return depl
 }
 
 // podStartupError returns false if for some reason the pod couldn't even
@@ -671,6 +1072,18 @@ func workloadNeedsUpdate(pb *compliancev1alpha1.ProfileBundle, image string, dep
 		return true
 	}
 
+	// A workload created by an operator release whose content container still
+	// got the service account token is updated even when its images and
+	// commands are the same (for example, with a :latest operator image).
+	if utils.ServiceAccountTokenMountedIn(&depl.Spec.Template.Spec, utils.ContentContainerName) {
+		return true
+	}
+
+	// The status of the bundle is read from the pods that carry its namespace.
+	if depl.Spec.Template.Labels[profileBundleNamespaceLabel] != pb.Namespace {
+		return true
+	}
+
 	isSameContentImage := false
 	isSaneProfileparserImage := false
 	isSameContentCommand := false
@@ -680,7 +1093,7 @@ func workloadNeedsUpdate(pb *compliancev1alpha1.ProfileBundle, image string, dep
 	expectedParserCmd := strings.Join(profileparserCommand(pb), "\x00")
 
 	for _, container := range initContainers {
-		if container.Name == "content-container" {
+		if container.Name == utils.ContentContainerName {
 			isSameContentImage = container.Image == image
 			isSameContentCommand = len(container.Command) == 3 &&
 				container.Command[2] == expectedContentCmd

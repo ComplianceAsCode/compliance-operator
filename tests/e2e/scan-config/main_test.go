@@ -2498,7 +2498,7 @@ func TestScanWithInvalidScanTypeFails(t *testing.T) {
 		},
 		Spec: compv1alpha1.ComplianceScanSpec{
 			Profile:      "xccdf_org.ssgproject.content_profile_moderate",
-			Content:      "ssg-ocp4-non-existent.xml",
+			Content:      framework.OcpContentFile,
 			ContentImage: contentImagePath,
 			ScanType:     "BadScanType",
 			ComplianceScanSettings: compv1alpha1.ComplianceScanSettings{
@@ -2520,10 +2520,17 @@ func TestScanWithInvalidScanTypeFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err = f.Client.Get(context.TODO(), types.NamespacedName{Name: scanName, Namespace: f.OperatorNamespace}, testScan); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(testScan.Status.ErrorMessage, "Scan type 'BadScanType' is not valid") {
+		t.Fatalf("expected the error message to be about the scan type, got: %s", testScan.Status.ErrorMessage)
+	}
 }
 
 func TestScanWithInvalidContentFails(t *testing.T) {
-	// This test logs a "Could not get Profile" error, but that is expected
+	// No ProfileBundle provides this content file, so the scan is rejected
+	// before any pod is created from it.
 	t.Parallel()
 	f := framework.Global
 	scanName := "test-scan-w-invalid-content"
@@ -2554,6 +2561,12 @@ func TestScanWithInvalidContentFails(t *testing.T) {
 	err = f.AssertScanIsInError(scanName, f.OperatorNamespace)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if err = f.Client.Get(context.TODO(), types.NamespacedName{Name: scanName, Namespace: f.OperatorNamespace}, exampleComplianceScan); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(exampleComplianceScan.Status.ErrorMessage, "does not match any ProfileBundle") {
+		t.Fatalf("expected the scan to be rejected by the content check, got: %s", exampleComplianceScan.Status.ErrorMessage)
 	}
 }
 

@@ -61,6 +61,13 @@ type ProfileBundleStatus struct {
 	//  - Ready: Indicates if the ProfileBundle is Ready parsing or not.
 	// +optional
 	Conditions Conditions `json:"conditions,omitempty"`
+	// The metadata.generation of a ProfileBundle in a tenant namespace (a
+	// watched namespace other than the operator's) whose content the operator
+	// refused to parse while tenant namespaces were restricted. Once they no
+	// longer are, the ProfileBundle stays unparsed until it changes. Only the
+	// operator sets it.
+	// +optional
+	RestrictedGeneration int64 `json:"restrictedGeneration,omitempty"`
 }
 
 // +kubebuilder:object:root=true

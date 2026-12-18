@@ -91,7 +91,7 @@ GO=GOFLAGS=$(GOFLAGS) GO111MODULE=auto go
 BUILD_GOPATH=$(TARGET_DIR):$(CURPATH)/cmd
 TARGET_OPERATOR=$(TARGET_DIR)/bin/$(APP_NAME)
 MAIN_PKG=main.go
-PKGS=$(shell go list ./... | grep -v -E '/vendor/|/test|/examples')
+PKGS=$(shell go list ./... | grep -v -E '/vendor/|/tests/|/examples')
 # This is currently hardcoded to our most performance sensitive package
 BENCHMARK_PKG?=github.com/ComplianceAsCode/compliance-operator/pkg/utils
 
@@ -134,7 +134,7 @@ E2E_CLEANUP_ON_ERROR?=false
 E2E_ARGS=-root=$(PROJECT_DIR) -globalMan=$(TEST_CRD) -namespacedMan=$(TEST_DEPLOY) -cleanupOnError=$(E2E_CLEANUP_ON_ERROR) -testType=$(E2E_TEST_TYPE)
 TEST_OPTIONS?=-timeout=20m
 COVERAGE_BASELINE?=coverage-baseline.txt
-TESTABLE_PKGS=$(shell go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' ./... | grep -v -E '/vendor/|/test|/examples')
+TESTABLE_PKGS=$(shell go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' ./... | grep -v -E '/vendor/|/tests/|/examples')
 # Skip pushing the container to your cluster
 E2E_SKIP_CONTAINER_PUSH?=false
 # Use default images in the e2e test run. Note that this takes precedence over E2E_SKIP_CONTAINER_PUSH

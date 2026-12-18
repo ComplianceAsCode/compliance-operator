@@ -1,12 +1,16 @@
 package v1alpha1
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	utiljson "k8s.io/apimachinery/pkg/util/json"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -123,10 +127,26 @@ type ComplianceRemediationPayload struct {
 	Object *unstructured.Unstructured `json:"object,omitempty"`
 }
 
+// normalized returns a copy of the payload in the form the API server stores
+// it, so that a payload generated from content compares equal to its stored copy.
 func (p *ComplianceRemediationPayload) normalized() *ComplianceRemediationPayload {
 	n := p.DeepCopy()
 	if n.Object == nil {
 		return n
+	}
+	// The payload is an embedded resource. The API server stores its metadata
+	// the way it stores an ObjectMeta, which drops unknown and empty fields, and
+	// it drops a creationTimestamp of null, which some content has.
+	if md, ok := n.Object.Object["metadata"]; ok {
+		meta := &metav1.ObjectMeta{}
+		if raw, err := utiljson.Marshal(md); err == nil && utiljson.Unmarshal(raw, meta) == nil {
+			if stored, err := runtime.DefaultUnstructuredConverter.ToUnstructured(meta); err == nil {
+				if meta.CreationTimestamp.IsZero() {
+					delete(stored, "creationTimestamp")
+				}
+				n.Object.Object["metadata"] = stored
+			}
+		}
 	}
 	if n.Object.GetAnnotations() == nil {
 		n.Object.SetAnnotations(map[string]string{})
@@ -154,6 +174,94 @@ type ComplianceRemediationStatus struct {
 	// +kubebuilder:default="NotApplied"
 	ApplicationState RemediationApplicationState `json:"applicationState,omitempty"`
 	ErrorMessage     string                      `json:"errorMessage,omitempty"`
+	// SHA-256 digest of spec.current and the scan it belongs to, as written by
+	// the compliance-operator. The operator only acts on a payload whose digest
+	// matches, so a payload (or scan label) edited by anyone who can't write the
+	// status subresource is ignored.
+	CurrentPayloadDigest string `json:"currentPayloadDigest,omitempty"`
+	// SHA-256 digest of spec.outdated and the scan it belongs to, as written by
+	// the compliance-operator.
+	OutdatedPayloadDigest string `json:"outdatedPayloadDigest,omitempty"`
+}
+
+// ErrPayloadDigestMissing means the operator hasn't recorded a digest for a
+// payload yet (for example right after creation, or for objects created
+// before digests existed). Callers should retry later.
+var ErrPayloadDigestMissing = errors.New("remediation payload digest has not been recorded by the operator yet")
+
+// ErrPayloadDigestMismatch means the payload was changed by someone other
+// than the compliance-operator after the operator recorded its digest.
+var ErrPayloadDigestMismatch = errors.New("remediation payload does not match the digest recorded by the operator")
+
+// PayloadDigestError is returned by VerifyPayloadIntegrity. It says which
+// payload field failed and wraps ErrPayloadDigestMissing or
+// ErrPayloadDigestMismatch.
+//
+// It is not an API type, so no deepcopy is generated for it.
+// +kubebuilder:object:generate=false
+type PayloadDigestError struct {
+	// Field is "current" or "outdated".
+	Field string
+	Err   error
+}
+
+func (e *PayloadDigestError) Error() string {
+	return fmt.Sprintf("spec.%s: %s", e.Field, e.Err)
+}
+
+func (e *PayloadDigestError) Unwrap() error {
+	return e.Err
+}
+
+// Digest returns the hex-encoded SHA-256 of the normalized payload object
+// together with the name of the scan the remediation belongs to, or "" if there
+// is no object.
+//
+// The scan name is part of the digest because the controller derives where a
+// MachineConfig or KubeletConfig remediation is applied (which pool) from the
+// scan, using the remediation's scan label. Without it, relabeling an
+// operator-generated remediation would retarget it without touching the payload.
+func (p *ComplianceRemediationPayload) Digest(scan string) (string, error) {
+	if p == nil || p.Object == nil {
+		return "", nil
+	}
+	raw, err := json.Marshal(struct {
+		Scan   string                 `json:"scan"`
+		Object map[string]interface{} `json:"object"`
+	}{Scan: scan, Object: p.normalized().Object.Object})
+	if err != nil {
+		return "", fmt.Errorf("marshalling remediation payload: %w", err)
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// VerifyPayloadIntegrity checks spec.current and spec.outdated, and the scan
+// they are applied for, against the digests the operator recorded in the
+// status. An absent payload always passes, so clearing spec.outdated (the
+// documented way to accept the current remediation) keeps working.
+func (r *ComplianceRemediation) VerifyPayloadIntegrity() error {
+	scan := r.GetScan()
+	check := func(field string, p *ComplianceRemediationPayload, recorded string) error {
+		if p.Object == nil {
+			return nil
+		}
+		if recorded == "" {
+			return &PayloadDigestError{Field: field, Err: ErrPayloadDigestMissing}
+		}
+		got, err := p.Digest(scan)
+		if err != nil {
+			return err
+		}
+		if got != recorded {
+			return &PayloadDigestError{Field: field, Err: ErrPayloadDigestMismatch}
+		}
+		return nil
+	}
+	if err := check("current", &r.Spec.Current, r.Status.CurrentPayloadDigest); err != nil {
+		return err
+	}
+	return check("outdated", &r.Spec.Outdated, r.Status.OutdatedPayloadDigest)
 }
 
 // +kubebuilder:object:root=true

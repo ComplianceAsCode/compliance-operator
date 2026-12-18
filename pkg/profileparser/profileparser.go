@@ -209,11 +209,65 @@ func parseAction(parsedItem parsedItemIface, kind string, pb *cmpv1alpha1.Profil
 	}
 
 	key := types.NamespacedName{Name: parsedItem.GetName(), Namespace: parsedItem.GetNamespace()}
-	if err := createOrUpdate(pcfg.Client, kind, key, parsedItem, updateFn); err != nil {
+	err := createOrUpdate(pcfg.Client, kind, key, parsedItem, func(found, updated interface{}) error {
+		foundObj, foundOk := found.(metav1.Object)
+		updatedObj, updatedOk := updated.(metav1.Object)
+		if foundOk && updatedOk && ownedByBundle(foundObj, pb) {
+			restoreBundleOwnership(foundObj, updatedObj)
+		}
+		return updateFn(found, updated)
+	})
+	if err != nil {
 		return err
 	}
 
 	return nil
+}
+
+// isProfileBundleRef returns whether ref refers to a ProfileBundle.
+func isProfileBundleRef(ref metav1.OwnerReference) bool {
+	return ref.Kind == "ProfileBundle" && ref.APIVersion == cmpv1alpha1.SchemeGroupVersion.String()
+}
+
+// ownedByBundle returns whether obj, an existing object with the name of a
+// Profile, Rule or Variable that the parser of pb writes, belongs to pb: it has
+// the label of pb, or pb owns it.
+func ownedByBundle(obj metav1.Object, pb *cmpv1alpha1.ProfileBundle) bool {
+	if obj.GetLabels()[cmpv1alpha1.ProfileBundleOwnerLabel] == pb.Name {
+		return true
+	}
+	for _, ref := range obj.GetOwnerReferences() {
+		if isProfileBundleRef(ref) && ref.Name == pb.Name {
+			return true
+		}
+	}
+	return false
+}
+
+// restoreBundleOwnership gives obj, an object of the bundle, the labels and the
+// controller owner reference that the parser gives it (those of parsed), in
+// case they were changed since the last parse: obsolete objects are found by
+// the label, and the CEL scans of tenant namespaces only use the Rules that a
+// ProfileBundle labels and owns. Other labels are kept, and so are the owner
+// references to other objects that don't control obj.
+func restoreBundleOwnership(obj, parsed metav1.Object) {
+	labels := obj.GetLabels()
+	if labels == nil {
+		labels = make(map[string]string)
+	}
+	for k, v := range parsed.GetLabels() {
+		labels[k] = v
+	}
+	obj.SetLabels(labels)
+
+	var refs []metav1.OwnerReference
+	for _, ref := range obj.GetOwnerReferences() {
+		if isProfileBundleRef(ref) || (ref.Controller != nil && *ref.Controller) {
+			continue
+		}
+		refs = append(refs, ref)
+	}
+	obj.SetOwnerReferences(append(refs, parsed.GetOwnerReferences()...))
 }
 
 func createOrUpdate(cli runtimeclient.Client, kind string, key types.NamespacedName, obj runtimeclient.Object, updateFn func(found, updated interface{}) error) error {

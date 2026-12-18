@@ -223,6 +223,9 @@ func (nh *nodeScanTypeHandler) shouldLaunchAggregator() (bool, string, error) {
 	var warnings string
 	for _, node := range nh.nodes {
 		foundCM, err := getNodeScanCM(nh.r, nh.scan, node.Name)
+		if isForeignResult(err) {
+			return true, "", err
+		}
 
 		// Could be a transient error, so we requeue if there's any
 		// error here.
@@ -252,6 +255,9 @@ func (nh *nodeScanTypeHandler) gatherResults() (compv1alpha1.ComplianceScanStatu
 
 	for _, node := range nh.nodes {
 		foundCM, err := getNodeScanCM(nh.r, nh.scan, node.Name)
+		if isForeignResult(err) {
+			return compv1alpha1.ResultError, true, err
+		}
 
 		// Could be a transient error, so we requeue if there's any
 		// error here. Note that we don't persist the error
@@ -391,6 +397,9 @@ func (ph *platformScanTypeHandler) handleRunningScan() (bool, []string, error) {
 func (ph *platformScanTypeHandler) shouldLaunchAggregator() (bool, string, error) {
 	var warnings string
 	foundCM, err := getPlatformScanCM(ph.r, ph.scan)
+	if isForeignResult(err) {
+		return true, "", err
+	}
 
 	// Could be a transient error, so we requeue if there's any
 	// error here.
@@ -424,7 +433,7 @@ func (ph *platformScanTypeHandler) gatherResults() (compv1alpha1.ComplianceScanS
 		checkListOpts := client.MatchingLabels{
 			compv1alpha1.ComplianceScanLabel: ph.scan.Name,
 		}
-		if err := ph.r.Client.List(context.TODO(), &checkList, &checkListOpts); err != nil {
+		if err := ph.r.Client.List(context.TODO(), &checkList, &checkListOpts, client.InNamespace(ph.scan.Namespace)); err != nil {
 			isReady = false
 		}
 		overallResult := compv1alpha1.ResultCompliant
@@ -438,6 +447,9 @@ func (ph *platformScanTypeHandler) gatherResults() (compv1alpha1.ComplianceScanS
 		return overallResult, isReady, nil
 	}
 	foundCM, err := getPlatformScanCM(ph.r, ph.scan)
+	if isForeignResult(err) {
+		return compv1alpha1.ResultError, true, err
+	}
 
 	// Could be a transient error, so we requeue if there's any
 	// error here. Note that we don't persist the error.

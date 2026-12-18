@@ -29,9 +29,10 @@ func newParseResultWithSources(pr *ParseResult, sources ...string) *ParseResultC
 			// We explicitly DeepCopy the CheckResult and the Remediation so that we don't
 			// hold any references to the slice of the original ParseResults and the slice
 			// can be garbage-collected
-			Id:           pr.Id,
-			CheckResult:  pr.CheckResult.DeepCopy(),
-			Remediations: deepCopyRemediations(pr.Remediations),
+			Id:               pr.Id,
+			CheckResult:      pr.CheckResult.DeepCopy(),
+			Remediations:     deepCopyRemediations(pr.Remediations),
+			RemediationError: pr.RemediationError,
 		},
 		sources:   sources,
 		processed: false,
@@ -183,9 +184,10 @@ func reconcileInconsistentResult(inconsistent []*ParseResultContextItem) *ParseR
 
 	pr := ParseResultContextItem{
 		ParseResult: ParseResult{
-			Id:           inconsistent[0].Id,
-			CheckResult:  inconsistent[0].CheckResult.DeepCopy(),
-			Remediations: deepCopyRemediations(inconsistent[0].Remediations),
+			Id:               inconsistent[0].Id,
+			CheckResult:      inconsistent[0].CheckResult.DeepCopy(),
+			Remediations:     deepCopyRemediations(inconsistent[0].Remediations),
+			RemediationError: inconsistent[0].RemediationError,
 		},
 	}
 

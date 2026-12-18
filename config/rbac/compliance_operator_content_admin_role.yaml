@@ -1,0 +1,42 @@
+# Publish compliance content: manage ProfileBundles and CustomRules. It has no
+# write on ScanSettingBindings, ScanSettings, TailoredProfiles or
+# complianceremediations, so it cannot start a scan or approve a remediation
+# through the API directly.
+#
+# ESCALATING role: NOT aggregated, and trusted-only. A ProfileBundle names a
+# content image that the operator runs (without a service account token) in the
+# pods of every scan that uses the bundle, including node scan pods on the host
+# network of each scanned node. The content decides which host files the
+# scanner reads and which remediations are generated; those carry valid
+# digests, and scans bound to an auto-apply ScanSetting apply them without
+# approval. Treat the holder as having node-level access. Bind it with a
+# RoleBinding only to a principal dedicated to content; do NOT combine it with
+# the approver or scan-admin roles.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: compliance-operator-content-admin
+rules:
+- apiGroups:
+  - compliance.openshift.io
+  resources:
+  - customrules
+  - profilebundles
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - compliance.openshift.io
+  resources:
+  - profiles
+  - rules
+  - variables
+  verbs:
+  - get
+  - list
+  - watch

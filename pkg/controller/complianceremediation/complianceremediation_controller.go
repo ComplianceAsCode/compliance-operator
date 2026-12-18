@@ -18,6 +18,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -37,8 +38,11 @@ var log = logf.Log.WithName(ctrlName)
 const (
 	remediationNameAnnotationKey = "remediation/"
 	defaultDependencyRequeueTime = time.Second * 20
-	remediationSuffixRegex       = "-[0-9]+" // matches -<number>
 )
+
+// remediationSuffixRegex matches the -<number> suffix the aggregator adds to the
+// name of the second and later objects of a fix: <name>-1, <name>-2, ...
+var remediationSuffixRegex = regexp.MustCompile(`-[0-9]+$`)
 
 func (r *ReconcileComplianceRemediation) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
@@ -62,10 +66,16 @@ func newReconciler(mgr manager.Manager, met *metrics.Metrics) reconcile.Reconcil
 
 // add adds a new Controller to mgr with r as the reconcile.Reconciler
 func add(mgr manager.Manager, r reconcile.Reconciler) error {
-	// Watch for changes to primary resource ComplianceRemediation
+	// Watch for changes to primary resource ComplianceRemediation, and act
+	// on the remediations of tenant namespaces again when the restriction of
+	// tenant namespaces applies or lifts.
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("complianceremediation-controller").
-		For(&compv1alpha1.ComplianceRemediation{}).Complete(r)
+		For(&compv1alpha1.ComplianceRemediation{}).
+		WatchesRawSource(common.TenantRestrictionSource(mgr.GetClient(), func() client.ObjectList {
+			return &compv1alpha1.ComplianceRemediationList{}
+		})).
+		Complete(r)
 }
 
 // blank assignment to verify that ReconcileComplianceRemediation implements reconcile.Reconciler
@@ -142,6 +152,13 @@ func (r *ReconcileComplianceRemediation) Reconcile(ctx context.Context, request 
 		return common.ReturnWithRetriableError(reqLogger, common.WrapNonRetriableCtrlError(err))
 	}
 
+	// Applying a remediation creates or changes cluster configuration with the
+	// operator's rights. While tenant namespaces are restricted, whoever can
+	// approve a remediation in one could otherwise make such changes.
+	if common.IsRestrictedTenantNamespace(remediationInstance.Namespace) {
+		return reconcile.Result{}, r.pinTenantApproval(remediationInstance, reqLogger)
+	}
+
 	var reconcileErr error
 
 	if remediationInstance.HasUnmetDependencies() {
@@ -189,10 +206,66 @@ func (r *ReconcileComplianceRemediation) Reconcile(ctx context.Context, request 
 	return reconcile.Result{}, nil
 }
 
+// remediationIsApplied returns whether the object of rem is applied, going by
+// its status: Applied, or Outdated, which means that its outdated payload is.
+func remediationIsApplied(rem *compv1alpha1.ComplianceRemediation) bool {
+	switch rem.Status.ApplicationState {
+	case compv1alpha1.RemediationApplied, compv1alpha1.RemediationOutdated:
+		return true
+	}
+	return false
+}
+
+// pinTenantApproval handles a remediation of a tenant namespace while tenant
+// namespaces are restricted. Its object is not applied, updated or removed,
+// and spec.apply is kept equal to whether it is applied: an approval given
+// meanwhile must not take effect once the restriction lifts, and an applied
+// object must not be removed then. A changed spec.apply is set back, with an
+// event. The status says why; it is written only when the message changes.
+func (r *ReconcileComplianceRemediation) pinTenantApproval(rem *compv1alpha1.ComplianceRemediation, logger logr.Logger) error {
+	applied := remediationIsApplied(rem)
+	msg := fmt.Sprintf("The compliance-operator doesn't apply, update or remove the objects of the remediations of tenant namespaces "+
+		"while they are restricted. It keeps spec.apply at %t, which matches the application state %s, and leaves objects applied "+
+		"earlier as they are. %s", applied, rem.Status.ApplicationState, common.TenantRestrictionNote())
+	if rem.Spec.Apply != applied {
+		logger.Info("Setting spec.apply of a remediation of a restricted tenant namespace back", "apply", applied)
+		remCopy := rem.DeepCopy()
+		remCopy.Spec.Apply = applied
+		if err := r.Client.Update(context.TODO(), remCopy); err != nil {
+			return err
+		}
+		if r.Recorder != nil {
+			r.Recorder.Event(rem, corev1.EventTypeWarning, "TenantNamespaceRestricted",
+				fmt.Sprintf("Set spec.apply back to %t. %s", applied, msg))
+		}
+		rem = remCopy
+	}
+	if rem.Status.ErrorMessage == msg {
+		return nil
+	}
+	remCopy := rem.DeepCopy()
+	remCopy.Status.ErrorMessage = msg
+	return r.Client.Status().Update(context.TODO(), remCopy)
+}
+
 // Gets a remediation and ensures the object exists in the cluster if the
 // remediation if applicable
 func (r *ReconcileComplianceRemediation) reconcileRemediation(instance *compv1alpha1.ComplianceRemediation, logger logr.Logger) error {
 	logger.Info("Reconciling remediation")
+
+	// Only act on payloads the operator itself wrote, since acting would
+	// otherwise let anyone who can edit the CR use the operator's identity on an
+	// arbitrary object. The apply paths (create/patch) are guarded here; the
+	// unapply path (delete) is guarded at its own call site below. We
+	// deliberately do NOT verify on reconciles that mutate nothing (e.g. an
+	// un-applied remediation whose object is absent or was not created by the
+	// operator) so that remediations which never receive a digest are not
+	// reported as waiting for one.
+	if instance.Spec.Apply {
+		if err := r.verifyPayloadIntegrity(instance, logger); err != nil {
+			return err
+		}
+	}
 
 	obj := getApplicableObject(instance, logger)
 	if obj == nil {
@@ -253,6 +326,16 @@ func (r *ReconcileComplianceRemediation) reconcileRemediation(instance *compv1al
 		}
 		return r.patchRemediation(obj, objectLogger)
 	}
+	// Unapply deletes the object with the operator's identity, so verify the
+	// payload here too (the object exists at this point; the not-found no-op above
+	// returned already). deleteRemediation leaves KubeletConfigs and objects the
+	// operator did not create alone; nothing is deleted then, so the remediation
+	// does not wait for a digest it may never get.
+	if !utils.IsKubeletConfig(obj) && compv1alpha1.RemediationWasCreatedByOperator(found) {
+		if err := r.verifyPayloadIntegrity(instance, objectLogger); err != nil {
+			return err
+		}
+	}
 	err = r.setRemediations(instance, objectLogger, false)
 	if err != nil {
 		return fmt.Errorf("failed to set related remediations to unapply: %w", err)
@@ -260,26 +343,23 @@ func (r *ReconcileComplianceRemediation) reconcileRemediation(instance *compv1al
 	return r.deleteRemediation(obj, found, objectLogger)
 }
 
-// find all the other releated remediation and set the apply to true or false
+// setRemediations sets spec.apply to the given value on the other parts of the
+// remediation: the other objects of the same fix (see isPartOfSameRemediation).
 func (r *ReconcileComplianceRemediation) setRemediations(instance *compv1alpha1.ComplianceRemediation, logger logr.Logger, apply bool) error {
+	if instance.GetScan() == "" {
+		// Only the aggregator generates remediations with several parts, and
+		// it labels them with their scan.
+		return nil
+	}
 	remediations := &compv1alpha1.ComplianceRemediationList{}
-	err := r.Client.List(context.TODO(), remediations, client.InNamespace(instance.GetNamespace()))
+	err := r.Client.List(context.TODO(), remediations, client.InNamespace(instance.GetNamespace()),
+		client.MatchingLabels{compv1alpha1.ComplianceScanLabel: instance.GetScan()})
 	if err != nil {
 		return fmt.Errorf("couldn't list remediations: %w", err)
 	}
 
 	for _, remediation := range remediations.Items {
-		remName := remediation.Name
-		if remName == instance.Name {
-			continue
-		}
-
-		// filter the name of the remediation, to take out the "-number" suffix
-		reg := regexp.MustCompile(remediationSuffixRegex)
-		filteredName := reg.ReplaceAllString(remName, "${1}")
-		filterdInstanceName := reg.ReplaceAllString(instance.Name, "${1}")
-
-		if filteredName == filterdInstanceName {
+		if isPartOfSameRemediation(instance, &remediation) {
 			if remediation.Spec.Apply != apply {
 				remediation.Spec.Apply = apply
 				err = r.Client.Update(context.TODO(), &remediation)
@@ -291,6 +371,35 @@ func (r *ReconcileComplianceRemediation) setRemediations(instance *compv1alpha1.
 	}
 
 	return nil
+}
+
+// isPartOfSameRemediation tells whether other is another part of the
+// remediation rem: another object of the same fix. The aggregator generates the
+// objects of a fix as remediations named <name>, <name>-1, <name>-2, ..., all
+// labeled with the scan and owned by the check result of the rule. A remediation
+// of another scan or rule is never a part, even if its name matches once
+// -<number> groups are removed from it.
+func isPartOfSameRemediation(rem, other *compv1alpha1.ComplianceRemediation) bool {
+	if other.Name == rem.Name || other.GetScan() != rem.GetScan() {
+		return false
+	}
+	if controllerName(other) != controllerName(rem) {
+		return false
+	}
+	// The parts of <name> are <name> and <name>-N. <name> itself may end in
+	// -<number>, so a name ending in one may be either kind of part.
+	remBase := remediationSuffixRegex.ReplaceAllString(rem.Name, "")
+	otherBase := remediationSuffixRegex.ReplaceAllString(other.Name, "")
+	return otherBase == rem.Name || remBase == other.Name || remBase == otherBase
+}
+
+// controllerName returns the kind and name of the controller owner of obj, or
+// "" if it has none.
+func controllerName(obj metav1.Object) string {
+	if ref := metav1.GetControllerOf(obj); ref != nil {
+		return ref.Kind + "/" + ref.Name
+	}
+	return ""
 }
 
 func (r *ReconcileComplianceRemediation) createRemediation(remObj *unstructured.Unstructured, logger logr.Logger) error {
@@ -737,6 +846,76 @@ func (r *ReconcileComplianceRemediation) verifyAndCompleteKC(obj *unstructured.U
 	return nil
 }
 
+// verifyPayloadIntegrity checks the remediation payload against the digest the
+// operator recorded in the status, and maps the result to a controller error.
+// It must be called only right before the operator acts on the payload
+// (create/patch/delete); calling it on no-op reconciles would report remediations
+// that never receive a digest as waiting for one. A mismatch is non-retriable.
+//
+// A missing digest is retriable, and the user is told why. The remediation is
+// not requeued: the update that records the digest, or that removes the
+// outdated payload, starts the next reconcile. A current digest is
+// recorded the next time the scan that generated the remediation runs (a
+// remediation that was made by hand never gets one). An outdated payload
+// that has no digest is not covered by any later scan, so it has to be removed
+// instead. Without a message in the status the remediation would just sit there.
+func (r *ReconcileComplianceRemediation) verifyPayloadIntegrity(instance *compv1alpha1.ComplianceRemediation, logger logr.Logger) error {
+	err := instance.VerifyPayloadIntegrity()
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, compv1alpha1.ErrPayloadDigestMissing) {
+		logger.Info("Waiting for the operator to record the remediation payload digest", "reason", err.Error())
+		if reportErr := r.reportMissingDigest(instance, err); reportErr != nil {
+			return reportErr
+		}
+		return common.NewRetriableCtrlErrorWithCustomHandler(func() (reconcile.Result, error) {
+			return reconcile.Result{}, nil
+		}, "%w", err)
+	}
+	return common.NewNonRetriableCtrlError(
+		"Refusing to act on remediation: %s. Only the compliance-operator may write the remediation payload; "+
+			"rerun the scan to regenerate it", err)
+}
+
+// missingDigestMessage returns what to tell the user about a payload without a recorded digest.
+func missingDigestMessage(instance *compv1alpha1.ComplianceRemediation, err error) string {
+	var digestErr *compv1alpha1.PayloadDigestError
+	if errors.As(err, &digestErr) && digestErr.Field == "outdated" {
+		return "The outdated payload (spec.outdated) has no digest recorded by the compliance-operator, so it " +
+			"can't be applied or unapplied. Remove spec.outdated to accept the current remediation " +
+			"(or annotate the suite with compliance.openshift.io/remove-outdated)."
+	}
+	if !instance.Spec.Apply {
+		return "Waiting for the compliance-operator to record the digest of the remediation payload (spec.current) " +
+			"before it deletes the object it created for this remediation. It is recorded when the scan that " +
+			"generated this remediation runs again; rerun the scan to unapply the remediation."
+	}
+	return "Waiting for the compliance-operator to record the digest of the remediation payload (spec.current). " +
+		"It is recorded when the scan that generated this remediation runs again; rerun the scan to proceed. " +
+		"The remediation stays approved if the scan generates the same payload; otherwise review and approve it again. " +
+		"Remediations that were not generated by a scan are not applied."
+}
+
+// reportMissingDigest records in the status and as an event why the remediation is
+// not being acted on. It writes only when the message changes, so a remediation
+// that keeps waiting does not keep rewriting its status.
+func (r *ReconcileComplianceRemediation) reportMissingDigest(instance *compv1alpha1.ComplianceRemediation, err error) error {
+	msg := missingDigestMessage(instance, err)
+	if instance.Status.ErrorMessage == msg {
+		return nil
+	}
+	instanceCopy := instance.DeepCopy()
+	instanceCopy.Status.ErrorMessage = msg
+	if updateErr := r.Client.Status().Update(context.TODO(), instanceCopy); updateErr != nil {
+		return updateErr
+	}
+	if r.Recorder != nil {
+		r.Recorder.Event(instance, corev1.EventTypeWarning, "RemediationPayloadDigestMissing", msg)
+	}
+	return nil
+}
+
 func getApplicableObject(instance *compv1alpha1.ComplianceRemediation, logger logr.Logger) *unstructured.Unstructured {
 	if instance.Spec.Outdated.Object != nil {
 		logger.Info("Using the outdated content")
@@ -764,6 +943,13 @@ func isNoLongerOutdated(r *compv1alpha1.ComplianceRemediation) bool {
 }
 
 func (r *ReconcileComplianceRemediation) setRemediationStatus(rem *compv1alpha1.ComplianceRemediation, errorApplying error, logger logr.Logger) {
+	// Once the outdated payload is gone there is nothing left for its digest to
+	// vouch for. Drop it right away instead of on the next scan, so a payload
+	// that was already replaced can't be put back and acted on in between.
+	if rem.Spec.Outdated.Object == nil {
+		rem.Status.OutdatedPayloadDigest = ""
+	}
+
 	if errorApplying != nil {
 		if wasErrorOnOptionalRemediation(rem, errorApplying) {
 			logger.Info("Optional remediation couldn't be applied")
@@ -777,6 +963,9 @@ func (r *ReconcileComplianceRemediation) setRemediationStatus(rem *compv1alpha1.
 		rem.Status.ErrorMessage = errorApplying.Error()
 		return
 	}
+	// Clear any error left over from an earlier reconcile, for example after
+	// a tampered payload has been restored.
+	rem.Status.ErrorMessage = ""
 
 	if !rem.Spec.Apply {
 		logger.Info("Remediation will now be unapplied")
