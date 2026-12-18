@@ -2,6 +2,7 @@ package profilebundle
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -236,7 +237,8 @@ func (r *ReconcileProfileBundle) Reconcile(ctx context.Context, request reconcil
 
 	labels := getWorkloadLabels(instance)
 	foundPods := &corev1.PodList{}
-	err = r.Client.List(context.TODO(), foundPods, client.MatchingLabels(labels))
+	err = r.Client.List(context.TODO(), foundPods, client.InNamespace(common.GetComplianceOperatorNamespace()), client.MatchingLabels(labels))
+	foundPods.Items = parserPodsOf(foundPods.Items, instance)
 
 	if len(foundPods.Items) == 0 {
 		reqLogger.Info("Pod not scheduled yet. Waiting for Deployment to do it.",
@@ -321,10 +323,7 @@ func (r *ReconcileProfileBundle) Reconcile(ctx context.Context, request reconcil
 
 func (r *ReconcileProfileBundle) profileBundleDeleteHandler(pb *compliancev1alpha1.ProfileBundle, logger logr.Logger) error {
 	logger.Info("The ProfileBundle is being deleted")
-	pod := r.newWorkloadForBundle(pb, "")
-	logger.Info("Deleting profileparser workload", "Pod.Name", pod.Name)
-	err := r.Client.Delete(context.TODO(), pod)
-	if err != nil && !errors.IsNotFound(err) {
+	if err := r.deleteWorkload(pb); err != nil {
 		return err
 	}
 
@@ -347,7 +346,7 @@ func (r *ReconcileProfileBundle) refuseBundle(pb *compliancev1alpha1.ProfileBund
 		return retry, nil
 	}
 	logger.Info("Not parsing the ProfileBundle", "reason", msg)
-	if err := r.Client.Delete(context.TODO(), r.newWorkloadForBundle(pb, "")); err != nil && !errors.IsNotFound(err) {
+	if err := r.deleteWorkload(pb); err != nil {
 		return reconcile.Result{}, err
 	}
 	pbCopy := pb.DeepCopy()
@@ -358,6 +357,24 @@ func (r *ReconcileProfileBundle) refuseBundle(pb *compliancev1alpha1.ProfileBund
 		return reconcile.Result{}, err
 	}
 	return retry, nil
+}
+
+// deleteWorkload deletes the parser workload of pb. Workload names can be
+// ambiguous ("a-b" in namespace "c" and "a" in "b-c"), so it checks the
+// bundle label first.
+func (r *ReconcileProfileBundle) deleteWorkload(pb *compliancev1alpha1.ProfileBundle) error {
+	depl := r.newWorkloadForBundle(pb, "")
+	err := r.reader.Get(context.TODO(), types.NamespacedName{Name: depl.Name, Namespace: depl.Namespace}, depl)
+	if errors.IsNotFound(err) || (err == nil && !hasWorkloadLabels(depl, pb)) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := r.Client.Delete(context.TODO(), depl); err != nil && !errors.IsNotFound(err) {
+		return err
+	}
+	return nil
 }
 
 func (r *ReconcileProfileBundle) pointsToISTag(contentImageRef string) (bool, string, error) {
@@ -466,6 +483,30 @@ func profileparserCommand(pb *compliancev1alpha1.ProfileBundle) []string {
 		cmd = append(cmd, "--cel-path", path.Join("/content", pb.Spec.CELContentFile))
 	}
 	return cmd
+}
+
+// parserPodsOf keeps the parser pods of pb. The parsers of same-named bundles
+// of other namespaces carry the same labels; the command of their
+// profileparser container names the namespace they parse for.
+func parserPodsOf(pods []corev1.Pod, pb *compliancev1alpha1.ProfileBundle) []corev1.Pod {
+	own := make([]corev1.Pod, 0, len(pods))
+	for i := range pods {
+		if parsesForNamespace(&pods[i], pb.Namespace) {
+			own = append(own, pods[i])
+		}
+	}
+	return own
+}
+
+func parsesForNamespace(pod *corev1.Pod, ns string) bool {
+	for _, containers := range [][]corev1.Container{pod.Spec.InitContainers, pod.Spec.Containers} {
+		for _, c := range containers {
+			if j := slices.Index(c.Command, "--namespace"); j >= 0 && j+1 < len(c.Command) && c.Command[j+1] == ns {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func getWorkloadLabels(pb *compliancev1alpha1.ProfileBundle) map[string]string {
