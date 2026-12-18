@@ -147,6 +147,20 @@ func (r *ReconcileProfileBundle) Reconcile(ctx context.Context, request reconcil
 		return reconcile.Result{}, err
 	}
 
+	// The parser runs the content image in the operator namespace. Without
+	// authorization, only parse content that the operator namespace defines.
+	if !common.IsNamespaceAuthorized(instance.Namespace) {
+		defined, err := utils.HasOperatorNamespaceBundle(r.Client, func(pb compliancev1alpha1.ProfileBundleSpec) bool {
+			return pb == instance.Spec
+		})
+		if err != nil {
+			return reconcile.Result{}, err
+		}
+		if !defined {
+			return r.refuseBundle(instance, reqLogger)
+		}
+	}
+
 	annotations := map[string]string{}
 	isISTag, isTagImageRef, err := r.pointsToISTag(instance.Spec.ContentImage)
 	if err != nil {
@@ -321,6 +335,29 @@ func (r *ReconcileProfileBundle) profileBundleDeleteHandler(pb *compliancev1alph
 		return err
 	}
 	return nil
+}
+
+// refuseBundle marks a bundle invalid instead of parsing it, and removes its
+// parser workload. It checks the bundle again later, because the operator
+// namespace's bundles may be created after it.
+func (r *ReconcileProfileBundle) refuseBundle(pb *compliancev1alpha1.ProfileBundle, logger logr.Logger) (reconcile.Result, error) {
+	retry := reconcile.Result{RequeueAfter: 30 * time.Second}
+	msg := common.NotAuthorizedMessage("Parsing content that no ProfileBundle of the operator namespace defines", pb.Namespace)
+	if pb.Status.DataStreamStatus == compliancev1alpha1.DataStreamInvalid && pb.Status.ErrorMessage == msg {
+		return retry, nil
+	}
+	logger.Info("Not parsing the ProfileBundle", "reason", msg)
+	if err := r.Client.Delete(context.TODO(), r.newWorkloadForBundle(pb, "")); err != nil && !errors.IsNotFound(err) {
+		return reconcile.Result{}, err
+	}
+	pbCopy := pb.DeepCopy()
+	pbCopy.Status.DataStreamStatus = compliancev1alpha1.DataStreamInvalid
+	pbCopy.Status.ErrorMessage = msg
+	pbCopy.Status.SetConditionInvalid()
+	if err := r.Client.Status().Update(context.TODO(), pbCopy); err != nil {
+		return reconcile.Result{}, err
+	}
+	return retry, nil
 }
 
 func (r *ReconcileProfileBundle) pointsToISTag(contentImageRef string) (bool, string, error) {

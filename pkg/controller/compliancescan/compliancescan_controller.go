@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/ioutil"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -297,7 +298,69 @@ func (r *ReconcileComplianceScan) validate(instance *compv1alpha1.ComplianceScan
 		return false, nil
 	}
 
+	if !common.IsNamespaceAuthorized(instance.Namespace) {
+		reason, err := r.unauthorizedScanReason(instance)
+		if err != nil {
+			return false, err
+		}
+		if reason != "" {
+			return false, r.refuseScan(instance, reason, logger)
+		}
+	}
+
 	return true, nil
+}
+
+// xccdfIDRegex matches the characters of an XCCDF ID.
+var xccdfIDRegex = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+
+// unauthorizedScanReason returns why a scan of a namespace that isn't
+// authorized can't run, or "" if it can: such a scan may only run OpenSCAP
+// content that a ProfileBundle of the operator namespace defines, untailored.
+func (r *ReconcileComplianceScan) unauthorizedScanReason(scan *compv1alpha1.ComplianceScan) (string, error) {
+	if scan.Spec.ScannerType == compv1alpha1.ScannerTypeCEL {
+		return common.NotAuthorizedMessage("Running CEL scans", scan.Namespace), nil
+	}
+	if scan.Spec.TailoringConfigMap != nil {
+		return common.NotAuthorizedMessage("Scanning with a TailoredProfile", scan.Namespace), nil
+	}
+	// The scanner script passes them to oscap unquoted.
+	if !xccdfIDRegex.MatchString(scan.Spec.Profile) || (scan.Spec.Rule != "" && !xccdfIDRegex.MatchString(scan.Spec.Rule)) {
+		return fmt.Sprintf("The profile and rule of a scan in namespace %s may only contain letters, digits, '_', '.' and '-'",
+			scan.Namespace), nil
+	}
+	image := getInitContainerImage(&scan.Spec, logr.Discard())
+	found, err := utils.HasOperatorNamespaceBundle(r.Client, func(pb compv1alpha1.ProfileBundleSpec) bool {
+		return pb.ContentImage == image && pb.ContentFile == scan.Spec.Content
+	})
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return common.NotAuthorizedMessage("Scanning content that no ProfileBundle of the operator namespace defines",
+			scan.Namespace), nil
+	}
+	return "", nil
+}
+
+// refuseScan ends a scan with an error, without running it.
+func (r *ReconcileComplianceScan) refuseScan(scan *compv1alpha1.ComplianceScan, reason string, logger logr.Logger) error {
+	if scan.Status.Phase == compv1alpha1.PhaseDone && scan.Status.ErrorMessage == reason {
+		return nil
+	}
+	logger.Info("Refusing the scan", "reason", reason)
+	r.Recorder.Event(scan, corev1.EventTypeWarning, "ScanNotAuthorized", reason)
+	scanCopy := scan.DeepCopy()
+	scanCopy.Status.Phase = compv1alpha1.PhaseDone
+	scanCopy.Status.Result = compv1alpha1.ResultError
+	scanCopy.Status.ErrorMessage = reason
+	scanCopy.Status.EndTimestamp = &metav1.Time{Time: time.Now()}
+	scanCopy.Status.SetConditionInvalid()
+	if err := r.Client.Status().Update(context.TODO(), scanCopy); err != nil {
+		return err
+	}
+	r.Metrics.IncComplianceScanStatus(scanCopy.Name, scanCopy.Status)
+	return nil
 }
 
 func (r *ReconcileComplianceScan) notifyUseOfDeprecatedProfile(instance *compv1alpha1.ComplianceScan, logger logr.Logger) error {
