@@ -471,7 +471,7 @@ func (r *ReconcileProfileBundle) newWorkloadForBundle(pb *compliancev1alpha1.Pro
 		podTemplateLabels[k] = v
 	}
 	podTemplateLabels[compliancev1alpha1.NetworkPolicyOperandLabel] = ""
-	return &appsv1.Deployment{
+	depl := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      pb.Name + "-" + pb.Namespace + "-pp",
 			Namespace: common.GetComplianceOperatorNamespace(),
@@ -507,7 +507,7 @@ func (r *ReconcileProfileBundle) newWorkloadForBundle(pb *compliancev1alpha1.Pro
 					},
 					InitContainers: []corev1.Container{
 						{
-							Name:  "content-container",
+							Name:  utils.ContentContainerName,
 							Image: image,
 							Command: []string{
 								"sh",
@@ -625,6 +625,8 @@ func (r *ReconcileProfileBundle) newWorkloadForBundle(pb *compliancev1alpha1.Pro
 			},
 		},
 	}
+	utils.MountServiceAccountTokenExcept(&depl.Spec.Template.Spec, utils.ContentContainerName)
+	return depl
 }
 
 // podStartupError returns false if for some reason the pod couldn't even
@@ -671,6 +673,13 @@ func workloadNeedsUpdate(pb *compliancev1alpha1.ProfileBundle, image string, dep
 		return true
 	}
 
+	// A workload created by an operator release whose content container still
+	// got the service account token is updated even when its images and
+	// commands are the same (for example, with a :latest operator image).
+	if utils.ServiceAccountTokenMountedIn(&depl.Spec.Template.Spec, utils.ContentContainerName) {
+		return true
+	}
+
 	isSameContentImage := false
 	isSaneProfileparserImage := false
 	isSameContentCommand := false
@@ -680,7 +689,7 @@ func workloadNeedsUpdate(pb *compliancev1alpha1.ProfileBundle, image string, dep
 	expectedParserCmd := strings.Join(profileparserCommand(pb), "\x00")
 
 	for _, container := range initContainers {
-		if container.Name == "content-container" {
+		if container.Name == utils.ContentContainerName {
 			isSameContentImage = container.Image == image
 			isSameContentCommand = len(container.Command) == 3 &&
 				container.Command[2] == expectedContentCmd

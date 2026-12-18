@@ -65,6 +65,87 @@ func TestProfileParserPodTemplateCarriesNetworkPolicyMarker(t *testing.T) {
 	}
 }
 
+// TestProfileParserRunsContentImageWithoutToken verifies the content image runs
+// without the profileparser service account token, while the parser keeps it.
+func TestProfileParserRunsContentImageWithoutToken(t *testing.T) {
+	r := &ReconcileProfileBundle{}
+	pb := &compliancev1alpha1.ProfileBundle{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-pb", Namespace: "openshift-compliance"},
+		Spec: compliancev1alpha1.ProfileBundleSpec{
+			ContentImage: "example.com/content:v1",
+			ContentFile:  "ssg-ocp4-ds.xml",
+		},
+	}
+	spec := r.newWorkloadForBundle(pb, "example.com/content:v1").Spec.Template.Spec
+
+	if spec.AutomountServiceAccountToken == nil || *spec.AutomountServiceAccountToken {
+		t.Error("automatic token mount must be off")
+	}
+	sawContent := false
+	for _, c := range append(append([]corev1.Container{}, spec.InitContainers...), spec.Containers...) {
+		hasToken := false
+		for _, m := range c.VolumeMounts {
+			if m.MountPath == utils.ServiceAccountTokenMountPath {
+				hasToken = true
+			}
+		}
+		if c.Name == utils.ContentContainerName {
+			sawContent = true
+			if hasToken {
+				t.Error("the content container must not get the service account token")
+			}
+		} else if !hasToken {
+			t.Errorf("container %q must keep the service account token", c.Name)
+		}
+	}
+	if !sawContent {
+		t.Error("no content container found")
+	}
+}
+
+// TestWorkloadNeedsUpdateDetectsContentContainerWithToken verifies that a
+// workload whose content container can still get the token is updated, even
+// when its images and commands have not changed.
+func TestWorkloadNeedsUpdateDetectsContentContainerWithToken(t *testing.T) {
+	r := &ReconcileProfileBundle{}
+	image := "example.com/content:v1"
+	pb := &compliancev1alpha1.ProfileBundle{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-pb", Namespace: "openshift-compliance"},
+		Spec: compliancev1alpha1.ProfileBundleSpec{
+			ContentImage: image,
+			ContentFile:  "ssg-ocp4-ds.xml",
+		},
+	}
+	current := r.newWorkloadForBundle(pb, image)
+	if workloadNeedsUpdate(pb, image, current) {
+		t.Fatal("a workload built by this operator must not be updated")
+	}
+
+	automount := true
+	for name, change := range map[string]func(*corev1.PodSpec){
+		"automatic token mount unset (as earlier releases created it)": func(s *corev1.PodSpec) {
+			s.AutomountServiceAccountToken = nil
+		},
+		"automatic token mount on": func(s *corev1.PodSpec) {
+			s.AutomountServiceAccountToken = &automount
+		},
+		"token mounted into the content container": func(s *corev1.PodSpec) {
+			for i := range s.InitContainers {
+				if s.InitContainers[i].Name == utils.ContentContainerName {
+					s.InitContainers[i].VolumeMounts = append(s.InitContainers[i].VolumeMounts,
+						corev1.VolumeMount{Name: utils.ServiceAccountTokenVolumeName, MountPath: utils.ServiceAccountTokenMountPath})
+				}
+			}
+		},
+	} {
+		depl := current.DeepCopy()
+		change(&depl.Spec.Template.Spec)
+		if !workloadNeedsUpdate(pb, image, depl) {
+			t.Errorf("%s: the workload must be updated", name)
+		}
+	}
+}
+
 func TestWorkloadNeedsUpdateDetectsCELContentFileChange(t *testing.T) {
 	image := "example.com/content:v1"
 	operatorImage := utils.GetComponentImage(utils.OPERATOR)
@@ -88,7 +169,7 @@ func TestWorkloadNeedsUpdateDetectsCELContentFileChange(t *testing.T) {
 				Spec: corev1.PodSpec{
 					InitContainers: []corev1.Container{
 						{
-							Name:    "content-container",
+							Name:    utils.ContentContainerName,
 							Image:   image,
 							Command: []string{"sh", "-c", contentCopyCommand(pbNoCEL)},
 						},
@@ -102,6 +183,8 @@ func TestWorkloadNeedsUpdateDetectsCELContentFileChange(t *testing.T) {
 			},
 		},
 	}
+
+	utils.MountServiceAccountTokenExcept(&deplFromNoCEL.Spec.Template.Spec, utils.ContentContainerName)
 
 	if workloadNeedsUpdate(pbNoCEL, image, deplFromNoCEL) {
 		t.Error("workloadNeedsUpdate should return false when spec matches deployment")

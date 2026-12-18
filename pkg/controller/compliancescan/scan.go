@@ -101,7 +101,7 @@ func newScanPodForNode(scanInstance *compv1alpha1.ComplianceScan, node *corev1.N
 	trueP := true
 	hostToContainer := corev1.MountPropagationHostToContainer
 
-	return &corev1.Pod{
+	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      podName,
 			Namespace: common.GetComplianceOperatorNamespace(),
@@ -115,7 +115,7 @@ func newScanPodForNode(scanInstance *compv1alpha1.ComplianceScan, node *corev1.N
 			PriorityClassName:  scanInstance.Spec.PriorityClass,
 			InitContainers: []corev1.Container{
 				{
-					Name:  "content-container",
+					Name:  utils.ContentContainerName,
 					Image: getInitContainerImage(&scanInstance.Spec, logger),
 					Command: []string{
 						"sh",
@@ -349,6 +349,8 @@ func newScanPodForNode(scanInstance *compv1alpha1.ComplianceScan, node *corev1.N
 			Volumes:       getNodeScannerPodVolumes(scanInstance, node),
 		},
 	}
+	utils.MountServiceAccountTokenExcept(&pod.Spec, utils.ContentContainerName)
+	return pod
 }
 
 // Add a scanner pod to the scan instance
@@ -530,7 +532,9 @@ func (r *ReconcileComplianceScan) newPlatformScanPod(scanInstance *compv1alpha1.
 		pod = addResultsCollectionPods(scanInstance, pod)
 	}
 
-	return addScannerContainer(scanInstance, pod)
+	pod = addScannerContainer(scanInstance, pod)
+	utils.MountServiceAccountTokenExcept(&pod.Spec, utils.ContentContainerName)
+	return pod
 }
 
 // addResultsCollectionPods adds the results collection containers to the provided scan pod
@@ -644,7 +648,7 @@ func addScannerInitContainer(scanInstance *compv1alpha1.ComplianceScan, pod *cor
 
 	initContainers := []corev1.Container{
 		{
-			Name:  "content-container",
+			Name:  utils.ContentContainerName,
 			Image: getInitContainerImage(&scanInstance.Spec, logger),
 			Command: []string{
 				"sh",

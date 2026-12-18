@@ -33,7 +33,7 @@ func (r *ReconcileComplianceScan) newAggregatorPod(scanInstance *compv1alpha1.Co
 	falseP := false
 	trueP := true
 
-	return &corev1.Pod{
+	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      podName,
 			Namespace: common.GetComplianceOperatorNamespace(),
@@ -52,7 +52,7 @@ func (r *ReconcileComplianceScan) newAggregatorPod(scanInstance *compv1alpha1.Co
 			},
 			InitContainers: []corev1.Container{
 				{
-					Name:  "content-container",
+					Name:  utils.ContentContainerName,
 					Image: getInitContainerImage(&scanInstance.Spec, logger),
 					Command: []string{
 						"sh",
@@ -113,6 +113,8 @@ func (r *ReconcileComplianceScan) newAggregatorPod(scanInstance *compv1alpha1.Co
 			},
 		},
 	}
+	utils.MountServiceAccountTokenExcept(&pod.Spec, utils.ContentContainerName)
+	return pod
 }
 
 func (r *ReconcileComplianceScan) launchAggregatorPod(scanInstance *compv1alpha1.ComplianceScan, pod *corev1.Pod, logger logr.Logger) error {
