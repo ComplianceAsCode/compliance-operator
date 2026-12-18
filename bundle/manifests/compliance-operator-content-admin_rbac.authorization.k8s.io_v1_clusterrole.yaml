@@ -1,0 +1,29 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  creationTimestamp: null
+  name: compliance-operator-content-admin
+rules:
+- apiGroups:
+  - compliance.openshift.io
+  resources:
+  - customrules
+  - profilebundles
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - compliance.openshift.io
+  resources:
+  - profiles
+  - rules
+  - variables
+  verbs:
+  - get
+  - list
+  - watch

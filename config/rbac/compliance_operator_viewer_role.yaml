@@ -1,0 +1,46 @@
+# Aggregated read-only (view) access to all Compliance Operator custom resources.
+# This is the only persona role that is aggregated: it is non-escalating
+# (read-only), so it carries the aggregate-to-view label and chains into the
+# built-in view/edit/admin cluster roles.
+#
+# /status entries are listed only for CRDs that have a status subresource
+# (not compliancecheckresults, profiles, rules or variables).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: compliance-operator-viewer
+  labels:
+    rbac.authorization.k8s.io/aggregate-to-view: "true"
+rules:
+- apiGroups:
+  - compliance.openshift.io
+  resources:
+  - compliancecheckresults
+  - complianceremediations
+  - compliancescans
+  - compliancesuites
+  - customrules
+  - profilebundles
+  - profiles
+  - rules
+  - scansettingbindings
+  - scansettings
+  - tailoredprofiles
+  - variables
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - compliance.openshift.io
+  resources:
+  - complianceremediations/status
+  - compliancescans/status
+  - compliancesuites/status
+  - customrules/status
+  - profilebundles/status
+  - scansettingbindings/status
+  - scansettings/status
+  - tailoredprofiles/status
+  verbs:
+  - get

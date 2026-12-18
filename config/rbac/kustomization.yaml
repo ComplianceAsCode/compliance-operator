@@ -35,6 +35,10 @@ resources:
   - resultserver_cluster_role_binding.yaml
   - leader_election_role.yaml
   - leader_election_role_binding.yaml
+  - compliance_operator_viewer_role.yaml
+  - compliance_operator_remediation_approver_role.yaml
+  - compliance_operator_scan_admin_role.yaml
+  - compliance_operator_content_admin_role.yaml
   - complianceremediation_editor_role.yaml
   - complianceremediation_viewer_role.yaml
   - compliancescan_editor_role.yaml

@@ -1,0 +1,52 @@
+# Apply authority for the Compliance Operator: approve (toggle spec.apply on)
+# existing remediations and manage ScanSettings/ScanSettingBindings, including the
+# bulk auto-apply flow.
+#
+# ESCALATING role: NOT aggregated. Applying remediations can reboot nodes and
+# change shared infrastructure. Bind it with a RoleBinding in the operator
+# namespace (plus watched namespaces for Single/MultiNamespace installs) only to
+# trusted users -- never with a ClusterRoleBinding and never to cluster `edit`.
+#
+# This role intentionally has NO `create`/`delete` on complianceremediations (it
+# can only approve remediations the operator generated, not inject new ones) and
+# NO content write (ProfileBundle/CustomRule). It cannot write
+# complianceremediations/status, so it cannot forge the payload digest.
+#
+# It also has no write on compliancesuites: the suite annotations
+# (compliance.openshift.io/apply-remediations, remove-outdated) need another role.
+# Approve remediations one by one through spec.apply instead.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: compliance-operator-remediation-approver
+rules:
+- apiGroups:
+  - compliance.openshift.io
+  resources:
+  - compliancecheckresults
+  - complianceremediations
+  - compliancescans
+  - compliancesuites
+  - scansettings
+  - scansettingbindings
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - compliance.openshift.io
+  resources:
+  - complianceremediations
+  verbs:
+  - patch
+  - update
+- apiGroups:
+  - compliance.openshift.io
+  resources:
+  - scansettingbindings
+  - scansettings
+  verbs:
+  - create
+  - delete
+  - patch
+  - update

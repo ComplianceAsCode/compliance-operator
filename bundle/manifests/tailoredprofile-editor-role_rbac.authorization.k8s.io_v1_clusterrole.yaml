@@ -1,6 +1,8 @@
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
+  annotations:
+    compliance.openshift.io/deprecated: use the compliance-operator-* persona roles
   creationTimestamp: null
   name: tailoredprofile-editor-role
 rules:
