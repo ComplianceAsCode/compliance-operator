@@ -194,3 +194,27 @@ func TestWorkloadNeedsUpdateDetectsCELContentFileChange(t *testing.T) {
 		t.Error("workloadNeedsUpdate should return true when celContentFile was added but deployment still has old commands")
 	}
 }
+
+func TestValidateContentFiles(t *testing.T) {
+	tests := []struct {
+		name, content, cel string
+		wantErr            bool
+	}{
+		{"plain", "ssg-ocp4-ds.xml", "", false},
+		{"plain with cel", "ssg-ocp4-ds.xml", "ocp4-cel-content.yaml", false},
+		{"injection in contentFile", "x; id", "", true},
+		{"command substitution", "$(id).xml", "", true},
+		{"traversal", "../../etc/passwd", "", true},
+		{"empty contentFile", "", "", true},
+		{"injection in celContentFile", "ssg-ocp4-ds.xml", "a`id`", true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			pb := &compliancev1alpha1.ProfileBundle{Spec: compliancev1alpha1.ProfileBundleSpec{
+				ContentFile: tc.content, CELContentFile: tc.cel}}
+			if err := validateContentFiles(pb); (err != nil) != tc.wantErr {
+				t.Fatalf("validateContentFiles() error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}

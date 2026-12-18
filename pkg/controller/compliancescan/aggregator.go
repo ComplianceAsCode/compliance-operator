@@ -9,6 +9,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	compv1alpha1 "github.com/ComplianceAsCode/compliance-operator/pkg/apis/compliance/v1alpha1"
 	"github.com/ComplianceAsCode/compliance-operator/pkg/controller/common"
@@ -139,6 +140,19 @@ func (r *ReconcileComplianceScan) deleteAggregator(instance *compv1alpha1.Compli
 	}
 
 	return nil
+}
+
+// aggregatorPodExists returns whether the aggregator pod of the scan was already created.
+func (r *ReconcileComplianceScan) aggregatorPodExists(scanInstance *compv1alpha1.ComplianceScan) (bool, error) {
+	key := types.NamespacedName{
+		Name:      getAggregatorPodName(scanInstance.Name),
+		Namespace: common.GetComplianceOperatorNamespace(),
+	}
+	err := r.Client.Get(context.TODO(), key, &corev1.Pod{})
+	if errors.IsNotFound(err) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func isAggregatorRunning(r *ReconcileComplianceScan, scanInstance *compv1alpha1.ComplianceScan, logger logr.Logger) (bool, error) {

@@ -88,6 +88,18 @@ type ReconcileProfileBundle struct {
 	schedulingInfo utils.CtlplaneSchedulingInfo
 }
 
+// validateContentFiles rejects content file names that are not plain file
+// paths, since they are interpolated into a shell command in the parser pod.
+func validateContentFiles(pb *compliancev1alpha1.ProfileBundle) error {
+	if err := common.ValidateContentPath("spec.contentFile", pb.Spec.ContentFile); err != nil {
+		return err
+	}
+	if pb.Spec.CELContentFile != "" {
+		return common.ValidateContentPath("spec.celContentFile", pb.Spec.CELContentFile)
+	}
+	return nil
+}
+
 // Reconcile reads that state of the cluster for a ProfileBundle object and makes changes based on the state read
 // and what is in the ProfileBundle.Spec
 // The Controller will requeue the Request to be processed again if the returned error is non-nil or
@@ -145,6 +157,21 @@ func (r *ReconcileProfileBundle) Reconcile(ctx context.Context, request reconcil
 	err = r.deleteNonNamespacedWorkload(instance, reqLogger)
 	if err != nil {
 		return reconcile.Result{}, err
+	}
+
+	// The content file names are interpolated into `sh -c` in
+	// the parser pod, so reject anything but a plain file path.
+	if pathErr := validateContentFiles(instance); pathErr != nil {
+		pbCopy := instance.DeepCopy()
+		pbCopy.Status.DataStreamStatus = compliancev1alpha1.DataStreamInvalid
+		pbCopy.Status.ErrorMessage = pathErr.Error()
+		pbCopy.Status.SetConditionInvalid()
+		if err := r.Client.Status().Update(context.TODO(), pbCopy); err != nil {
+			reqLogger.Error(err, "Couldn't update ProfileBundle status")
+			return reconcile.Result{}, err
+		}
+		// fatal until the spec is fixed; don't requeue
+		return reconcile.Result{}, nil
 	}
 
 	annotations := map[string]string{}

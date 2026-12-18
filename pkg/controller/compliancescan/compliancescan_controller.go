@@ -297,7 +297,230 @@ func (r *ReconcileComplianceScan) validate(instance *compv1alpha1.ComplianceScan
 		return false, nil
 	}
 
+	// The content inputs only matter when the operator is about to create a pod
+	// from them, so they are checked in the phases that launch pods (see
+	// contentInputsAreChecked) and, for the aggregator pod, right before it is
+	// created. Checking them in every phase would rewrite scans that already
+	// finished (for example right after an upgrade moved the default
+	// ProfileBundles to a new content image) to ERROR.
+	if contentInputsAreChecked(instance.Status.Phase) {
+		outcome, msg, err := r.checkContentInputs(instance)
+		if err != nil {
+			return false, err
+		}
+		// Reconcile requeues a scan that validation holds back.
+		switch outcome {
+		case contentRejected:
+			return false, r.rejectScan(instance, msg)
+		case contentPending:
+			logger.Info("Waiting before launching the scan", "reason", msg)
+			return false, r.reportContentWait(instance, msg)
+		case contentAccepted:
+			if waitedForContent(instance) {
+				// The scan continues on the next pass.
+				return false, r.clearContentWait(instance)
+			}
+		}
+	}
+
 	return true, nil
+}
+
+// contentWaitPrefix starts the status message of a scan that waits for a
+// matching ProfileBundle to be parsed. The message is cleared before the scan
+// continues.
+const contentWaitPrefix = "Waiting for ProfileBundle "
+
+// reportContentWait records in the scan status why the scan waits, and emits an
+// event. Both happen only when the message changes, so a waiting scan does not
+// rewrite its status on every pass.
+func (r *ReconcileComplianceScan) reportContentWait(instance *compv1alpha1.ComplianceScan, msg string) error {
+	if instance.Status.ErrorMessage == msg {
+		return nil
+	}
+	instanceCopy := instance.DeepCopy()
+	instanceCopy.Status.ErrorMessage = msg
+	if err := r.Client.Status().Update(context.TODO(), instanceCopy); err != nil {
+		return err
+	}
+	if r.Recorder != nil {
+		r.Recorder.Event(instance, corev1.EventTypeNormal, "WaitingForProfileBundle", msg)
+	}
+	return nil
+}
+
+// waitedForContent returns whether the scan status still shows the message of
+// reportContentWait.
+func waitedForContent(instance *compv1alpha1.ComplianceScan) bool {
+	return strings.HasPrefix(instance.Status.ErrorMessage, contentWaitPrefix)
+}
+
+// clearContentWait removes the message of reportContentWait from the scan status.
+func (r *ReconcileComplianceScan) clearContentWait(instance *compv1alpha1.ComplianceScan) error {
+	instanceCopy := instance.DeepCopy()
+	instanceCopy.Status.ErrorMessage = ""
+	return r.Client.Status().Update(context.TODO(), instanceCopy)
+}
+
+// contentCheckOutcome is the decision checkContentInputs takes for a scan.
+type contentCheckOutcome int
+
+const (
+	// contentAccepted means pods may be created from the scan's content.
+	contentAccepted contentCheckOutcome = iota
+	// contentPending means the scan has to wait: a ProfileBundle for its
+	// content is still being parsed.
+	contentPending
+	// contentRejected means the scan must not run.
+	contentRejected
+)
+
+// contentInputsAreChecked returns whether a scan in the given phase is about to
+// have pods created from spec.content / spec.contentImage. A finished scan creates
+// no pods, and a rescan goes back through PENDING, so the check runs again then.
+func contentInputsAreChecked(phase compv1alpha1.ComplianceScanStatusPhase) bool {
+	return phase == compv1alpha1.PhasePending || phase == compv1alpha1.PhaseLaunching
+}
+
+// checkContentInputs validates the scan inputs that end up in the pods the
+// operator launches. Unless the scan is accepted, the returned message says why
+// it waits or is rejected.
+//
+// spec.content is interpolated into `sh -c` command lines of privileged scan
+// pods, so anything but a plain file path is rejected.
+//
+// An OpenSCAP scan runs a privileged, host-mounted pod built from
+// spec.contentImage. A principal with patch on compliancescans (for example the
+// scan-admin persona role) could otherwise point an existing scan at an
+// arbitrary image. So the (contentImage, content) pair must match a
+// ProfileBundle in the scan's namespace that was parsed successfully (VALID),
+// which is how the operator's own ScanSettingBinding->suite->scan flow always
+// derives them. While a matching ProfileBundle is still being parsed (right
+// after it is created or changed, and after an operator upgrade, which has every
+// ProfileBundle parsed again), the scan waits instead of failing. A scan whose
+// only matches are not VALID is rejected.
+//
+// A scan with no contentImage has nothing to spoof. A Platform scan with the CEL
+// scanner runs the operator's own image and reads Rules from the API server, so
+// it never runs spec.contentImage and is skipped. Node scans always run the
+// content image whatever their scanner type, so they are always checked.
+func (r *ReconcileComplianceScan) checkContentInputs(instance *compv1alpha1.ComplianceScan) (contentCheckOutcome, string, error) {
+	if instance.Spec.Content != "" {
+		if err := common.ValidateContentPath("spec.content", instance.Spec.Content); err != nil {
+			return contentRejected, err.Error(), nil
+		}
+	}
+
+	if instance.Spec.ContentImage == "" || !scanRunsContentImage(instance) {
+		return contentAccepted, "", nil
+	}
+
+	matchingPBs, err := r.matchingProfileBundles(instance)
+	if err != nil {
+		return contentRejected, "", err
+	}
+	if len(matchingPBs) == 0 {
+		return contentRejected, fmt.Sprintf(
+			"contentImage %q / content %q does not match any ProfileBundle; "+
+				"create a ProfileBundle for this content before running the scan",
+			instance.Spec.ContentImage, instance.Spec.Content), nil
+	}
+
+	var parsing, notValid []string
+	for _, pb := range matchingPBs {
+		switch pb.Status.DataStreamStatus {
+		case compv1alpha1.DataStreamValid:
+			return contentAccepted, "", nil
+		case compv1alpha1.DataStreamPending, "":
+			parsing = append(parsing, pb.Name)
+		default:
+			notValid = append(notValid, fmt.Sprintf("%s is %s", pb.Name, pb.Status.DataStreamStatus))
+		}
+	}
+	if len(parsing) > 0 {
+		return contentPending, fmt.Sprintf("%s%s to be parsed; the scan continues once a matching ProfileBundle is VALID",
+			contentWaitPrefix, strings.Join(parsing, ", ")), nil
+	}
+	return contentRejected, fmt.Sprintf(
+		"contentImage %q / content %q matches no VALID ProfileBundle (%s); "+
+			"fix the ProfileBundle before running the scan",
+		instance.Spec.ContentImage, instance.Spec.Content, strings.Join(notValid, ", ")), nil
+}
+
+// scanRunsContentImage returns whether the pods of the scan run spec.contentImage.
+func scanRunsContentImage(instance *compv1alpha1.ComplianceScan) bool {
+	scannerType, err := instance.GetScannerTypeIfValid()
+	if err != nil {
+		// Same default as the pod construction.
+		scannerType = compv1alpha1.ScannerTypeOpenSCAP
+	}
+	scanType, err := instance.GetScanTypeIfValid()
+	if err != nil {
+		// Be conservative with an unknown scan type.
+		return true
+	}
+	return !(scanType == compv1alpha1.ScanTypePlatform && scannerType == compv1alpha1.ScannerTypeCEL)
+}
+
+// rejectScan moves the scan to DONE with an ERROR result and the given message.
+// It is a no-op if that is already what the scan records, so a rejected scan
+// does not keep rewriting its own status.
+//
+// A pending rescan request is dropped as well. The DONE handler starts a new run
+// for any scan that still carries the rescan annotation, and the PENDING handler,
+// which normally removes it, is never reached by a scan that is rejected here.
+// Left in place, the annotation would have the scan reset and rejected again
+// without end.
+func (r *ReconcileComplianceScan) rejectScan(instance *compv1alpha1.ComplianceScan, msg string) error {
+	if instance.Status.Phase == compv1alpha1.PhaseDone &&
+		instance.Status.Result == compv1alpha1.ResultError &&
+		instance.Status.ErrorMessage == msg &&
+		!instance.NeedsRescan() {
+		return nil
+	}
+	instanceCopy := instance.DeepCopy()
+	if instanceCopy.NeedsRescan() {
+		delete(instanceCopy.Annotations, compv1alpha1.ComplianceScanRescanAnnotation)
+		// Update refreshes instanceCopy, so the status below is written on top
+		// of the object without the annotation.
+		if err := r.Client.Update(context.TODO(), instanceCopy); err != nil {
+			return err
+		}
+	}
+	instanceCopy.Status.Result = compv1alpha1.ResultError
+	instanceCopy.Status.ErrorMessage = msg
+	instanceCopy.Status.Phase = compv1alpha1.PhaseDone
+	instanceCopy.Status.EndTimestamp = &metav1.Time{Time: time.Now()}
+	instanceCopy.Status.SetConditionInvalid()
+	if err := r.Client.Status().Update(context.TODO(), instanceCopy); err != nil {
+		return err
+	}
+	r.Metrics.IncComplianceScanStatus(instanceCopy.Name, instanceCopy.Status)
+	return nil
+}
+
+// matchingProfileBundles returns the ProfileBundles in the scan's own namespace
+// whose content image and content file both match the scan's. It is the single
+// source of truth for "this scan's content was provisioned by the operator",
+// used both by the content check (to refuse a content image that no
+// ProfileBundle provides) and by notifyUseOfDeprecatedProfile (to locate the
+// scan's Profile).
+//
+// The scan's namespace is used (not the operator install namespace) because in
+// Single/MultiNamespace installs the operator creates its default ProfileBundles
+// in each watched namespace, alongside the scans; the two are always co-located.
+func (r *ReconcileComplianceScan) matchingProfileBundles(instance *compv1alpha1.ComplianceScan) ([]compv1alpha1.ProfileBundle, error) {
+	pbs := &compv1alpha1.ProfileBundleList{}
+	if err := r.Client.List(context.TODO(), pbs, client.InNamespace(instance.Namespace)); err != nil {
+		return nil, err
+	}
+	var matches []compv1alpha1.ProfileBundle
+	for _, pb := range pbs.Items {
+		if pb.Spec.ContentFile == instance.Spec.Content && pb.Spec.ContentImage == instance.Spec.ContentImage {
+			matches = append(matches, pb)
+		}
+	}
+	return matches, nil
 }
 
 func (r *ReconcileComplianceScan) notifyUseOfDeprecatedProfile(instance *compv1alpha1.ComplianceScan, logger logr.Logger) error {
@@ -309,7 +532,7 @@ func (r *ReconcileComplianceScan) notifyUseOfDeprecatedProfile(instance *compv1a
 	if instance.Spec.ScannerType == compv1alpha1.ScannerTypeCEL {
 		tailoredProfiles := &compv1alpha1.TailoredProfileList{}
 		profileGuid := instance.GetLabels()[compv1alpha1.ProfileGuidLabel]
-		if err := r.Client.List(context.TODO(), tailoredProfiles, client.InNamespace(common.GetComplianceOperatorNamespace())); err != nil {
+		if err := r.Client.List(context.TODO(), tailoredProfiles, client.InNamespace(instance.Namespace)); err != nil {
 			logger.Error(err, "Could not list TailoredProfiles", "ComplianceScan", instance.Name)
 			return err
 		}
@@ -334,7 +557,7 @@ func (r *ReconcileComplianceScan) notifyUseOfDeprecatedProfile(instance *compv1a
 		// The ComplianceScan references a TailoredProfile
 		tpName := xccdf.GetNameFromXCCDFTailoredProfileID(instance.Spec.Profile)
 
-		if err := r.Client.Get(context.TODO(), types.NamespacedName{Name: tpName, Namespace: common.GetComplianceOperatorNamespace()}, tp); err != nil {
+		if err := r.Client.Get(context.TODO(), types.NamespacedName{Name: tpName, Namespace: instance.Namespace}, tp); err != nil {
 			logger.Error(err, "Could not get TailoredProfile", "TailoredProfile", tpName, "ComplianceScan", instance.Name)
 			return err
 		}
@@ -353,8 +576,6 @@ func (r *ReconcileComplianceScan) notifyUseOfDeprecatedProfile(instance *compv1a
 		// The extends field references a profile by its full name
 		profileNames = []string{tp.Spec.Extends}
 	} else {
-		pbs := &compv1alpha1.ProfileBundleList{}
-
 		// We first find the ProfileBundles matching the scan's spec, then we get the profile that matches the scan's Profile ID.
 		// We do this because a profile ID is not unique across all PBs, but is unique withing a PB.
 		// Several PBs can use the same content, and one that is still being parsed (or deleted) has no
@@ -363,21 +584,20 @@ func (r *ReconcileComplianceScan) notifyUseOfDeprecatedProfile(instance *compv1a
 		// Advanced users still could create Suites and Scans with arbitrary names, and that is exactly what we do in our tests.
 		// The suite controller labels the scans it creates for a Profile with that Profile's name,
 		// and we check that Profile first.
-		if err := r.Client.List(context.TODO(), pbs, client.InNamespace(common.GetComplianceOperatorNamespace())); err != nil {
+		matchingPBs, err := r.matchingProfileBundles(instance)
+		if err != nil {
 			logger.Error(err, "Could not list ProfileBundles")
 			return err
 		}
 		xccdfProfileName := xccdf.GetProfileNameFromID(instance.Spec.Profile)
-		for _, pb := range pbs.Items {
-			if pb.Spec.ContentFile == instance.Spec.Content && pb.Spec.ContentImage == instance.Spec.ContentImage {
-				// This is the full profile name,
-				// taking into account the possiblity of an 'upstream-' prefix in the PB.
-				name := pb.Name + "-" + xccdfProfileName
-				if name == instance.GetLabels()[compv1alpha1.ProfileNameLabel] {
-					profileNames = append([]string{name}, profileNames...)
-				} else {
-					profileNames = append(profileNames, name)
-				}
+		for _, pb := range matchingPBs {
+			// This is the full profile name,
+			// taking into account the possiblity of an 'upstream-' prefix in the PB.
+			name := pb.Name + "-" + xccdfProfileName
+			if name == instance.GetLabels()[compv1alpha1.ProfileNameLabel] {
+				profileNames = append([]string{name}, profileNames...)
+			} else {
+				profileNames = append(profileNames, name)
 			}
 		}
 		if len(profileNames) == 0 {
@@ -392,12 +612,12 @@ func (r *ReconcileComplianceScan) notifyUseOfDeprecatedProfile(instance *compv1a
 
 	var err error
 	for _, name := range profileNames {
-		if err = r.Client.Get(context.TODO(), types.NamespacedName{Name: name, Namespace: common.GetComplianceOperatorNamespace()}, profile); err == nil {
+		if err = r.Client.Get(context.TODO(), types.NamespacedName{Name: name, Namespace: instance.Namespace}, profile); err == nil {
 			break
 		}
 	}
 	if err != nil {
-		logger.Error(err, "Could not get Profile", "profiles", profileNames, "ns", common.GetComplianceOperatorNamespace())
+		logger.Error(err, "Could not get Profile", "profiles", profileNames, "ns", instance.Namespace)
 		return err
 	}
 
@@ -773,24 +993,59 @@ func (r *ReconcileComplianceScan) phaseAggregatingHandler(h scanTypeHandler, log
 			return reconcile.Result{}, nil
 		}
 
-		logger.Info("Creating an aggregator pod for scan")
-		aggregator := r.newAggregatorPod(instance, logger)
-		if priorityClassExist, why := utils.ValidatePriorityClassExist(aggregator.Spec.PriorityClassName, r.Client); !priorityClassExist {
-			logger.Info(why, "aggregator", aggregator.Name)
-			r.Recorder.Eventf(aggregator, corev1.EventTypeWarning, "PriorityClass", why+" aggregator:"+aggregator.Name)
-			aggregator.Spec.PriorityClassName = ""
-		}
-		err = r.launchAggregatorPod(instance, aggregator, logger)
+		// The aggregator pod runs the content image too, so it is created only
+		// here, right after its content inputs are checked. The lookup reads
+		// the cache: while the cache still lists a pod that is gone, nothing is
+		// created, and the pod is checked and created again once the cache
+		// catches up.
+		aggregatorExists, err := r.aggregatorPodExists(instance)
 		if err != nil {
-			logger.Error(err, "Failed to launch aggregator pod", "aggregator", aggregator)
+			logger.Error(err, "Failed to check if the aggregator pod exists")
 			return reconcile.Result{}, err
+		}
+		if !aggregatorExists {
+			outcome, msg, err := r.checkContentInputs(instance)
+			if err != nil {
+				return reconcile.Result{}, err
+			}
+			switch outcome {
+			case contentRejected:
+				logger.Info("Refusing to launch the aggregator pod", "reason", msg)
+				if err := r.rejectScan(instance, msg); err != nil {
+					return reconcile.Result{}, err
+				}
+				// The DONE phase handler cleans up the scan pods on the next reconcile.
+				return reconcile.Result{Requeue: true}, nil
+			case contentPending:
+				logger.Info("Waiting before launching the aggregator pod", "reason", msg)
+				if err := r.reportContentWait(instance, msg); err != nil {
+					return reconcile.Result{}, err
+				}
+				return reconcile.Result{Requeue: true, RequeueAfter: requeueAfterDefault}, nil
+			}
+			if waitedForContent(instance) {
+				// The pod is created on the next pass.
+				return reconcile.Result{Requeue: true}, r.clearContentWait(instance)
+			}
+
+			logger.Info("Creating an aggregator pod for scan")
+			aggregator := r.newAggregatorPod(instance, logger)
+			if priorityClassExist, why := utils.ValidatePriorityClassExist(aggregator.Spec.PriorityClassName, r.Client); !priorityClassExist {
+				logger.Info(why, "aggregator", aggregator.Name)
+				r.Recorder.Eventf(aggregator, corev1.EventTypeWarning, "PriorityClass", why+" aggregator:"+aggregator.Name)
+				aggregator.Spec.PriorityClassName = ""
+			}
+			if err := r.launchAggregatorPod(instance, aggregator, logger); err != nil {
+				logger.Error(err, "Failed to launch aggregator pod", "aggregator", aggregator)
+				return reconcile.Result{}, err
+			}
 		}
 		running, err := isAggregatorRunning(r, instance, logger)
 		if errors.IsNotFound(err) {
 			// Suppress loud error message by requeueing
 			return reconcile.Result{Requeue: true, RequeueAfter: requeueAfterDefault / 2}, nil
 		} else if err != nil {
-			logger.Error(err, "Failed to check if aggregator pod is running", "aggregator", aggregator)
+			logger.Error(err, "Failed to check if aggregator pod is running", "aggregator", getAggregatorPodName(instance.Name))
 			return reconcile.Result{}, err
 		}
 
@@ -940,6 +1195,10 @@ func (r *ReconcileComplianceScan) phaseDoneHandler(h scanTypeHandler, instance *
 			instanceCopy := instance.DeepCopy()
 			instanceCopy.Status.Phase = compv1alpha1.PhasePending
 			instanceCopy.Status.Result = compv1alpha1.ResultNotAvailable
+			// The message belongs to the run that is over. Without this, a scan
+			// that was rejected or timed out keeps showing that error after a
+			// later run succeeded.
+			instanceCopy.Status.ErrorMessage = ""
 			instanceCopy.Status.StartTimestamp = &metav1.Time{Time: time.Now()}
 			if instance.Status.CurrentIndex == math.MaxInt64 {
 				instanceCopy.Status.CurrentIndex = 0

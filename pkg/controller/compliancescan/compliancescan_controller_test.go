@@ -22,6 +22,7 @@ import (
 	. "github.com/onsi/gomega"
 	"go.uber.org/zap"
 	corev1 "k8s.io/api/core/v1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -33,6 +34,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	runtimeclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 func createFakeScanPods(reconciler ReconcileComplianceScan, scanName string, nodeNames ...string) {
@@ -109,6 +112,17 @@ func createFakeAggregatorPod(reconciler ReconcileComplianceScan, s *compv1alpha1
 	})
 }
 
+// setProfileBundleStatus sets the parse status of a ProfileBundle in the
+// operator namespace. The test client stores ProfileBundles without a status
+// subresource, so a plain Update writes the status.
+func setProfileBundleStatus(reconciler ReconcileComplianceScan, name string, status compv1alpha1.DataStreamStatusType) {
+	pb := &compv1alpha1.ProfileBundle{}
+	key := types.NamespacedName{Name: name, Namespace: common.GetComplianceOperatorNamespace()}
+	Expect(reconciler.Client.Get(context.TODO(), key, pb)).To(Succeed())
+	pb.Status.DataStreamStatus = status
+	Expect(reconciler.Client.Update(context.TODO(), pb)).To(Succeed())
+}
+
 var _ = Describe("Testing compliancescan controller phases", func() {
 
 	var (
@@ -132,7 +146,8 @@ var _ = Describe("Testing compliancescan controller phases", func() {
 		// test instance
 		compliancescaninstance = &compv1alpha1.ComplianceScan{
 			ObjectMeta: metav1.ObjectMeta{
-				Name: "test",
+				Name:      "test",
+				Namespace: common.GetComplianceOperatorNamespace(),
 			},
 			Spec: compv1alpha1.ComplianceScanSpec{
 				ScanType:    compv1alpha1.ScanTypeNode,
@@ -151,7 +166,8 @@ var _ = Describe("Testing compliancescan controller phases", func() {
 		}
 		platformscaninstance = &compv1alpha1.ComplianceScan{
 			ObjectMeta: metav1.ObjectMeta{
-				Name: "platform-scan",
+				Name:      "platform-scan",
+				Namespace: common.GetComplianceOperatorNamespace(),
 			},
 			Spec: compv1alpha1.ComplianceScanSpec{
 				ScanType: compv1alpha1.ScanTypePlatform,
@@ -245,6 +261,9 @@ var _ = Describe("Testing compliancescan controller phases", func() {
 				ContentImage: "MyContentImage",
 				ContentFile:  "MyContentFile",
 			},
+			Status: compv1alpha1.ProfileBundleStatus{
+				DataStreamStatus: compv1alpha1.DataStreamValid,
+			},
 		}
 
 		objs = append(objs, nodeinstance1, nodeinstance2, caSecret, serverSecret, clientSecret, ns, profile, profileBundle)
@@ -332,6 +351,332 @@ var _ = Describe("Testing compliancescan controller phases", func() {
 				Expect(scan.Status.Result).To(Equal(compv1alpha1.ResultError))
 			})
 		})
+
+		Context("With a contentImage matching a ProfileBundle", func() {
+			It("should allow the scan to continue", func() {
+				compliancescaninstance.Status.Phase = "PENDING"
+				cont, err := reconciler.validate(compliancescaninstance, logger)
+				Expect(err).To(BeNil())
+				Expect(cont).To(BeTrue())
+			})
+		})
+
+		Context("With a contentImage matching no ProfileBundle", func() {
+			It("should report an error and move to phase DONE without launching", func() {
+				compliancescaninstance.Spec.ContentImage = "attacker.example.com/evil:latest"
+				compliancescaninstance.Status.Phase = "PENDING"
+				cont, err := reconciler.validate(compliancescaninstance, logger)
+				Expect(err).To(BeNil())
+				Expect(cont).To(BeFalse())
+
+				scan := &compv1alpha1.ComplianceScan{}
+				key := types.NamespacedName{
+					Name:      compliancescaninstance.Name,
+					Namespace: compliancescaninstance.Namespace,
+				}
+				err = reconciler.Client.Get(context.TODO(), key, scan)
+				Expect(err).To(BeNil())
+				Expect(scan.Status.Phase).To(Equal(compv1alpha1.PhaseDone))
+				Expect(scan.Status.Result).To(Equal(compv1alpha1.ResultError))
+				Expect(scan.Status.ErrorMessage).To(ContainSubstring("does not match any ProfileBundle"))
+			})
+		})
+
+		Context("With a contentImage matching a ProfileBundle that is still being parsed", func() {
+			for _, status := range []compv1alpha1.DataStreamStatusType{compv1alpha1.DataStreamPending, ""} {
+				status := status
+				It("should wait, saying once which bundle it waits for, while the status is '"+string(status)+"', and start once it is VALID", func() {
+					recorder := record.NewFakeRecorder(10)
+					reconciler.Recorder = recorder
+					setProfileBundleStatus(reconciler, "some-product", status)
+					compliancescaninstance.Status.Phase = compv1alpha1.PhasePending
+					Expect(reconciler.Client.Status().Update(context.TODO(), compliancescaninstance)).To(Succeed())
+
+					key := types.NamespacedName{Name: compliancescaninstance.Name, Namespace: compliancescaninstance.Namespace}
+					// The first reconcile also adds the scan's finalizer.
+					result, err := reconciler.Reconcile(context.TODO(), reconcile.Request{NamespacedName: key})
+					Expect(err).To(BeNil())
+					Expect(result.RequeueAfter).To(Equal(requeueAfterDefault))
+					before := &compv1alpha1.ComplianceScan{}
+					Expect(reconciler.Client.Get(context.TODO(), key, before)).To(Succeed())
+					Expect(before.Status.Phase).To(Equal(compv1alpha1.PhasePending))
+					Expect(before.Status.ErrorMessage).To(Equal(
+						"Waiting for ProfileBundle some-product to be parsed; the scan continues once a matching ProfileBundle is VALID"))
+					Expect(recorder.Events).To(Receive(HavePrefix("Normal WaitingForProfileBundle Waiting for ProfileBundle some-product")))
+
+					// Waiting longer writes nothing and emits no other event.
+					result, err = reconciler.Reconcile(context.TODO(), reconcile.Request{NamespacedName: key})
+					Expect(err).To(BeNil())
+					Expect(result.RequeueAfter).To(Equal(requeueAfterDefault))
+					after := &compv1alpha1.ComplianceScan{}
+					Expect(reconciler.Client.Get(context.TODO(), key, after)).To(Succeed())
+					Expect(after.ResourceVersion).To(Equal(before.ResourceVersion))
+					Expect(recorder.Events).NotTo(Receive())
+
+					// Once the bundle is VALID, the message is cleared, then the scan starts.
+					setProfileBundleStatus(reconciler, "some-product", compv1alpha1.DataStreamValid)
+					_, err = reconciler.Reconcile(context.TODO(), reconcile.Request{NamespacedName: key})
+					Expect(err).To(BeNil())
+					Expect(reconciler.Client.Get(context.TODO(), key, after)).To(Succeed())
+					Expect(after.Status.Phase).To(Equal(compv1alpha1.PhasePending))
+					Expect(after.Status.ErrorMessage).To(BeEmpty())
+
+					_, err = reconciler.Reconcile(context.TODO(), reconcile.Request{NamespacedName: key})
+					Expect(err).To(BeNil())
+					Expect(reconciler.Client.Get(context.TODO(), key, after)).To(Succeed())
+					Expect(after.Status.Phase).To(Equal(compv1alpha1.PhaseLaunching))
+				})
+			}
+		})
+
+		Context("With a contentImage matching only a ProfileBundle that is not VALID", func() {
+			It("should report an error and move to phase DONE without launching", func() {
+				setProfileBundleStatus(reconciler, "some-product", compv1alpha1.DataStreamInvalid)
+				compliancescaninstance.Status.Phase = compv1alpha1.PhasePending
+				cont, err := reconciler.validate(compliancescaninstance, logger)
+				Expect(err).To(BeNil())
+				Expect(cont).To(BeFalse())
+
+				scan := &compv1alpha1.ComplianceScan{}
+				key := types.NamespacedName{Name: compliancescaninstance.Name, Namespace: compliancescaninstance.Namespace}
+				Expect(reconciler.Client.Get(context.TODO(), key, scan)).To(Succeed())
+				Expect(scan.Status.Phase).To(Equal(compv1alpha1.PhaseDone))
+				Expect(scan.Status.Result).To(Equal(compv1alpha1.ResultError))
+				Expect(scan.Status.ErrorMessage).To(ContainSubstring("matches no VALID ProfileBundle (some-product is INVALID)"))
+			})
+		})
+
+		Context("With several ProfileBundles for the scan's content", func() {
+			createBundle := func(name string, status compv1alpha1.DataStreamStatusType) {
+				Expect(reconciler.Client.Create(context.TODO(), &compv1alpha1.ProfileBundle{
+					ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: common.GetComplianceOperatorNamespace()},
+					Spec: compv1alpha1.ProfileBundleSpec{
+						ContentImage: "MyContentImage",
+						ContentFile:  "MyContentFile",
+					},
+					Status: compv1alpha1.ProfileBundleStatus{DataStreamStatus: status},
+				})).To(Succeed())
+			}
+
+			It("should let the scan continue if one of them is VALID", func() {
+				createBundle("a-product", compv1alpha1.DataStreamInvalid)
+				compliancescaninstance.Status.Phase = compv1alpha1.PhasePending
+				cont, err := reconciler.validate(compliancescaninstance, logger)
+				Expect(err).To(BeNil())
+				Expect(cont).To(BeTrue())
+			})
+
+			It("should wait if none is VALID but one is still being parsed", func() {
+				setProfileBundleStatus(reconciler, "some-product", compv1alpha1.DataStreamInvalid)
+				createBundle("a-product", compv1alpha1.DataStreamPending)
+				compliancescaninstance.Status.Phase = compv1alpha1.PhaseLaunching
+				Expect(reconciler.Client.Status().Update(context.TODO(), compliancescaninstance)).To(Succeed())
+				cont, err := reconciler.validate(compliancescaninstance, logger)
+				Expect(err).To(BeNil())
+				Expect(cont).To(BeFalse())
+
+				scan := &compv1alpha1.ComplianceScan{}
+				key := types.NamespacedName{Name: compliancescaninstance.Name, Namespace: compliancescaninstance.Namespace}
+				Expect(reconciler.Client.Get(context.TODO(), key, scan)).To(Succeed())
+				Expect(scan.Status.Phase).To(Equal(compv1alpha1.PhaseLaunching))
+				Expect(scan.Status.ErrorMessage).To(HavePrefix("Waiting for ProfileBundle a-product to be parsed"))
+			})
+		})
+
+		Context("With a spec.content containing shell metacharacters", func() {
+			It("should report an error and move to phase DONE without launching", func() {
+				compliancescaninstance.Spec.Content = "ssg-ocp4-ds.xml; touch /host/pwned"
+				compliancescaninstance.Status.Phase = "PENDING"
+				cont, err := reconciler.validate(compliancescaninstance, logger)
+				Expect(err).To(BeNil())
+				Expect(cont).To(BeFalse())
+
+				scan := &compv1alpha1.ComplianceScan{}
+				key := types.NamespacedName{
+					Name:      compliancescaninstance.Name,
+					Namespace: compliancescaninstance.Namespace,
+				}
+				Expect(reconciler.Client.Get(context.TODO(), key, scan)).To(Succeed())
+				Expect(scan.Status.Phase).To(Equal(compv1alpha1.PhaseDone))
+				Expect(scan.Status.Result).To(Equal(compv1alpha1.ResultError))
+				Expect(scan.Status.ErrorMessage).To(ContainSubstring("spec.content"))
+			})
+		})
+
+		Context("With a Platform CEL scan whose contentImage matches no ProfileBundle", func() {
+			It("should not be affected by the ProfileBundle content check, as its pod never runs the image", func() {
+				compliancescaninstance.Spec.ScanType = compv1alpha1.ScanTypePlatform
+				compliancescaninstance.Spec.ScannerType = compv1alpha1.ScannerTypeCEL
+				compliancescaninstance.Spec.ContentImage = "attacker.example.com/evil:latest"
+				compliancescaninstance.Status.Phase = "PENDING"
+				cont, err := reconciler.validate(compliancescaninstance, logger)
+				Expect(err).To(BeNil())
+				Expect(cont).To(BeTrue())
+			})
+		})
+
+		Context("With a Platform CEL scan that carries a ProfileBundle's content, as a CEL Profile scan does", func() {
+			It("should allow the scan to continue", func() {
+				compliancescaninstance.Spec.ScanType = compv1alpha1.ScanTypePlatform
+				compliancescaninstance.Spec.ScannerType = compv1alpha1.ScannerTypeCEL
+				compliancescaninstance.Status.Phase = "LAUNCHING"
+				cont, err := reconciler.validate(compliancescaninstance, logger)
+				Expect(err).To(BeNil())
+				Expect(cont).To(BeTrue())
+			})
+		})
+
+		Context("With a Node CEL scan whose contentImage matches no ProfileBundle", func() {
+			It("should be rejected, since Node scan pods always run the content image", func() {
+				compliancescaninstance.Spec.ScanType = compv1alpha1.ScanTypeNode
+				compliancescaninstance.Spec.ScannerType = compv1alpha1.ScannerTypeCEL
+				compliancescaninstance.Spec.ContentImage = "attacker.example.com/evil:latest"
+				compliancescaninstance.Status.Phase = "PENDING"
+				cont, err := reconciler.validate(compliancescaninstance, logger)
+				Expect(err).To(BeNil())
+				Expect(cont).To(BeFalse())
+
+				scan := &compv1alpha1.ComplianceScan{}
+				key := types.NamespacedName{Name: compliancescaninstance.Name, Namespace: compliancescaninstance.Namespace}
+				Expect(reconciler.Client.Get(context.TODO(), key, scan)).To(Succeed())
+				Expect(scan.Status.Phase).To(Equal(compv1alpha1.PhaseDone))
+				Expect(scan.Status.Result).To(Equal(compv1alpha1.ResultError))
+				Expect(scan.Status.ErrorMessage).To(ContainSubstring("does not match any ProfileBundle"))
+			})
+		})
+
+		Context("With a scan that is already past the pod-launching phases and a contentImage that no longer matches a ProfileBundle", func() {
+			// This is what an upgrade looks like: the default ProfileBundles move to a new
+			// content image while existing scans still carry the previous one.
+			for _, phase := range []compv1alpha1.ComplianceScanStatusPhase{
+				compv1alpha1.PhaseRunning, compv1alpha1.PhaseAggregating, compv1alpha1.PhaseDone,
+			} {
+				phase := phase
+				It("should leave a scan in phase "+string(phase)+" alone", func() {
+					compliancescaninstance.Spec.ContentImage = "registry.example.com/previous-content:latest"
+					compliancescaninstance.Status.Phase = phase
+					compliancescaninstance.Status.Result = compv1alpha1.ResultCompliant
+					Expect(reconciler.Client.Status().Update(context.TODO(), compliancescaninstance)).To(Succeed())
+
+					key := types.NamespacedName{Name: compliancescaninstance.Name, Namespace: compliancescaninstance.Namespace}
+					before := &compv1alpha1.ComplianceScan{}
+					Expect(reconciler.Client.Get(context.TODO(), key, before)).To(Succeed())
+
+					cont, err := reconciler.validate(compliancescaninstance, logger)
+					Expect(err).To(BeNil())
+					Expect(cont).To(BeTrue())
+
+					after := &compv1alpha1.ComplianceScan{}
+					Expect(reconciler.Client.Get(context.TODO(), key, after)).To(Succeed())
+					Expect(after.ResourceVersion).To(Equal(before.ResourceVersion))
+					Expect(after.Status.Result).To(Equal(compv1alpha1.ResultCompliant))
+				})
+			}
+		})
+
+		Context("With a rejected scan", func() {
+			It("should record the error once and not rewrite the status again", func() {
+				compliancescaninstance.Spec.ContentImage = "attacker.example.com/evil:latest"
+				compliancescaninstance.Status.Phase = compv1alpha1.PhaseLaunching
+				cont, err := reconciler.validate(compliancescaninstance, logger)
+				Expect(err).To(BeNil())
+				Expect(cont).To(BeFalse())
+
+				key := types.NamespacedName{Name: compliancescaninstance.Name, Namespace: compliancescaninstance.Namespace}
+				rejected := &compv1alpha1.ComplianceScan{}
+				Expect(reconciler.Client.Get(context.TODO(), key, rejected)).To(Succeed())
+				Expect(rejected.Status.Phase).To(Equal(compv1alpha1.PhaseDone))
+				Expect(rejected.Status.Result).To(Equal(compv1alpha1.ResultError))
+
+				// The next reconcile sees a DONE scan: it must pass validation (so the DONE
+				// handler can clean up the pods) and must not write the status again.
+				cont, err = reconciler.validate(rejected, logger)
+				Expect(err).To(BeNil())
+				Expect(cont).To(BeTrue())
+
+				// Rejecting with the same message is also a no-op.
+				Expect(reconciler.rejectScan(rejected, rejected.Status.ErrorMessage)).To(Succeed())
+				again := &compv1alpha1.ComplianceScan{}
+				Expect(reconciler.Client.Get(context.TODO(), key, again)).To(Succeed())
+				Expect(again.ResourceVersion).To(Equal(rejected.ResourceVersion))
+			})
+		})
+
+		Context("With a rejected scan that carries a rescan request", func() {
+			// The DONE handler resets every scan that still has the rescan annotation,
+			// and the PENDING handler, which removes the annotation, is never reached
+			// by a scan that validation rejects. The request has to be dropped with the
+			// rejection, or the scan goes PENDING -> DONE -> PENDING for ever.
+			It("should end in DONE/ERROR and not be started again", func() {
+				key := types.NamespacedName{Name: compliancescaninstance.Name, Namespace: compliancescaninstance.Namespace}
+
+				compliancescaninstance.Spec.ContentImage = "registry.example.com/no-such-bundle:latest"
+				compliancescaninstance.Annotations = map[string]string{
+					compv1alpha1.ComplianceScanRescanAnnotation: "",
+				}
+				Expect(reconciler.Client.Update(context.TODO(), compliancescaninstance)).To(Succeed())
+				compliancescaninstance.Status.Phase = compv1alpha1.PhasePending
+				Expect(reconciler.Client.Status().Update(context.TODO(), compliancescaninstance)).To(Succeed())
+
+				// Reconcile as often as the manager would after the status writes below.
+				for i := 0; i < 6; i++ {
+					_, err := reconciler.Reconcile(context.TODO(), reconcile.Request{NamespacedName: key})
+					Expect(err).To(BeNil())
+				}
+
+				scan := &compv1alpha1.ComplianceScan{}
+				Expect(reconciler.Client.Get(context.TODO(), key, scan)).To(Succeed())
+				Expect(scan.Status.Phase).To(Equal(compv1alpha1.PhaseDone))
+				Expect(scan.Status.Result).To(Equal(compv1alpha1.ResultError))
+				Expect(scan.Status.ErrorMessage).To(ContainSubstring("does not match any ProfileBundle"))
+				Expect(scan.Annotations).ToNot(HaveKey(compv1alpha1.ComplianceScanRescanAnnotation))
+				// CurrentIndex counts the runs that were started: none was.
+				Expect(scan.Status.CurrentIndex).To(BeZero())
+			})
+
+			It("should still let a later rescan request through once the content matches again", func() {
+				key := types.NamespacedName{Name: compliancescaninstance.Name, Namespace: compliancescaninstance.Namespace}
+
+				compliancescaninstance.Spec.ContentImage = "registry.example.com/no-such-bundle:latest"
+				compliancescaninstance.Annotations = map[string]string{
+					compv1alpha1.ComplianceScanRescanAnnotation: "",
+				}
+				Expect(reconciler.Client.Update(context.TODO(), compliancescaninstance)).To(Succeed())
+				compliancescaninstance.Status.Phase = compv1alpha1.PhasePending
+				Expect(reconciler.Client.Status().Update(context.TODO(), compliancescaninstance)).To(Succeed())
+				for i := 0; i < 3; i++ {
+					_, err := reconciler.Reconcile(context.TODO(), reconcile.Request{NamespacedName: key})
+					Expect(err).To(BeNil())
+				}
+
+				// The content is fixed and a new rescan is requested.
+				scan := &compv1alpha1.ComplianceScan{}
+				Expect(reconciler.Client.Get(context.TODO(), key, scan)).To(Succeed())
+				Expect(scan.Status.Phase).To(Equal(compv1alpha1.PhaseDone))
+				scan.Spec.ContentImage = "MyContentImage"
+				scan.Annotations = map[string]string{compv1alpha1.ComplianceScanRescanAnnotation: ""}
+				Expect(reconciler.Client.Update(context.TODO(), scan)).To(Succeed())
+
+				_, err := reconciler.Reconcile(context.TODO(), reconcile.Request{NamespacedName: key})
+				Expect(err).To(BeNil())
+
+				Expect(reconciler.Client.Get(context.TODO(), key, scan)).To(Succeed())
+				Expect(scan.Status.Phase).To(Equal(compv1alpha1.PhasePending))
+				Expect(scan.Status.CurrentIndex).To(Equal(int64(1)))
+				// The new run must not carry the error of the rejected one.
+				Expect(scan.Status.ErrorMessage).To(BeEmpty())
+			})
+		})
+
+		Context("With a scan that has no contentImage", func() {
+			It("should not be affected by the ProfileBundle content check", func() {
+				compliancescaninstance.Spec.ContentImage = ""
+				compliancescaninstance.Status.Phase = "PENDING"
+				cont, err := reconciler.validate(compliancescaninstance, logger)
+				Expect(err).To(BeNil())
+				Expect(cont).To(BeTrue())
+			})
+		})
 	})
 	Context("On the PENDING phase", func() {
 		It("should update the compliancescan instance to phase LAUNCHING", func() {
@@ -386,7 +731,7 @@ var _ = Describe("Testing compliancescan controller phases", func() {
 				Expect(result).NotTo(BeNil())
 				Expect(err).To(BeNil())
 				scan := &compv1alpha1.ComplianceScan{}
-				Expect(reconciler.Client.Get(context.TODO(), types.NamespacedName{Name: compliancescaninstance.Name}, scan)).To(Succeed())
+				Expect(reconciler.Client.Get(context.TODO(), types.NamespacedName{Name: compliancescaninstance.Name, Namespace: compliancescaninstance.Namespace}, scan)).To(Succeed())
 				Expect(scan.Status.Phase).To(Equal(compv1alpha1.PhaseDone))
 				Expect(scan.Status.Result).To(Equal(compv1alpha1.ResultError))
 			})
@@ -821,12 +1166,152 @@ fi`, runtimeDir, configPath, sshdBin, terminationLog)
 			err := reconciler.Client.Status().Update(context.TODO(), platformscaninstance)
 			Expect(err).To(BeNil())
 		})
+		It("should refuse to launch the aggregator pod when the contentImage matches no ProfileBundle", func() {
+			aggregatorKey := types.NamespacedName{
+				Name:      getAggregatorPodName(platformscaninstance.Name),
+				Namespace: common.GetComplianceOperatorNamespace(),
+			}
+			aggregatorPod := &corev1.Pod{}
+			Expect(reconciler.Client.Get(context.TODO(), aggregatorKey, aggregatorPod)).To(Succeed())
+			Expect(reconciler.Client.Delete(context.TODO(), aggregatorPod)).To(Succeed())
+
+			platformscaninstance.Spec.ContentImage = "attacker.example.com/evil:latest"
+			result, err := reconciler.phaseAggregatingHandler(platformHandler, logger)
+			Expect(err).To(BeNil())
+			// The scan must be reconciled again so the DONE handler cleans up its pods
+			Expect(result.IsZero()).To(BeFalse())
+
+			scan := &compv1alpha1.ComplianceScan{}
+			key := types.NamespacedName{Name: platformscaninstance.Name, Namespace: platformscaninstance.Namespace}
+			Expect(reconciler.Client.Get(context.TODO(), key, scan)).To(Succeed())
+			Expect(scan.Status.Phase).To(Equal(compv1alpha1.PhaseDone))
+			Expect(scan.Status.Result).To(Equal(compv1alpha1.ResultError))
+			Expect(scan.Status.ErrorMessage).To(ContainSubstring("does not match any ProfileBundle"))
+
+			// No aggregator pod must have been created
+			err = reconciler.Client.Get(context.TODO(), aggregatorKey, &corev1.Pod{})
+			Expect(err).To(HaveOccurred())
+		})
+		It("should wait, without launching the aggregator pod, while the ProfileBundle is being parsed", func() {
+			aggregatorKey := types.NamespacedName{
+				Name:      getAggregatorPodName(platformscaninstance.Name),
+				Namespace: common.GetComplianceOperatorNamespace(),
+			}
+			aggregatorPod := &corev1.Pod{}
+			Expect(reconciler.Client.Get(context.TODO(), aggregatorKey, aggregatorPod)).To(Succeed())
+			Expect(reconciler.Client.Delete(context.TODO(), aggregatorPod)).To(Succeed())
+
+			// An operator upgrade has every ProfileBundle parsed again, also
+			// under scans that are running.
+			platformscaninstance.Spec.ContentImage = "MyContentImage"
+			platformscaninstance.Spec.Content = "MyContentFile"
+			Expect(reconciler.Client.Update(context.TODO(), platformscaninstance)).To(Succeed())
+			setProfileBundleStatus(reconciler, "some-product", compv1alpha1.DataStreamPending)
+			result, err := reconciler.phaseAggregatingHandler(platformHandler, logger)
+			Expect(err).To(BeNil())
+			Expect(result.RequeueAfter).To(Equal(requeueAfterDefault))
+
+			// Each reconcile reads the scan again (the handler holds this object).
+			key := types.NamespacedName{Name: platformscaninstance.Name, Namespace: platformscaninstance.Namespace}
+			Expect(reconciler.Client.Get(context.TODO(), key, platformscaninstance)).To(Succeed())
+			Expect(platformscaninstance.Status.Phase).To(Equal(compv1alpha1.PhaseAggregating))
+			Expect(platformscaninstance.Status.ErrorMessage).To(HavePrefix("Waiting for ProfileBundle some-product to be parsed"))
+			err = reconciler.Client.Get(context.TODO(), aggregatorKey, &corev1.Pod{})
+			Expect(k8serrors.IsNotFound(err)).To(BeTrue(), "got %v", err)
+
+			// Once the bundle is VALID, the message is cleared, then the pod is created.
+			setProfileBundleStatus(reconciler, "some-product", compv1alpha1.DataStreamValid)
+			_, err = reconciler.phaseAggregatingHandler(platformHandler, logger)
+			Expect(err).To(BeNil())
+			Expect(reconciler.Client.Get(context.TODO(), key, platformscaninstance)).To(Succeed())
+			Expect(platformscaninstance.Status.ErrorMessage).To(BeEmpty())
+			err = reconciler.Client.Get(context.TODO(), aggregatorKey, &corev1.Pod{})
+			Expect(k8serrors.IsNotFound(err)).To(BeTrue(), "got %v", err)
+
+			_, err = reconciler.phaseAggregatingHandler(platformHandler, logger)
+			Expect(err).To(BeNil())
+			Expect(reconciler.Client.Get(context.TODO(), aggregatorKey, &corev1.Pod{})).To(Succeed())
+		})
+		It("should drop a rescan request when it refuses to launch the aggregator pod", func() {
+			// A rescan requested while the scan was running is still on the scan
+			// here. Left in place, it would restart the rejected scan for ever.
+			aggregatorPod := &corev1.Pod{}
+			aggregatorKey := types.NamespacedName{
+				Name:      getAggregatorPodName(platformscaninstance.Name),
+				Namespace: common.GetComplianceOperatorNamespace(),
+			}
+			Expect(reconciler.Client.Get(context.TODO(), aggregatorKey, aggregatorPod)).To(Succeed())
+			Expect(reconciler.Client.Delete(context.TODO(), aggregatorPod)).To(Succeed())
+
+			platformscaninstance.Spec.ContentImage = "registry.example.com/no-such-bundle:latest"
+			platformscaninstance.Annotations = map[string]string{
+				compv1alpha1.ComplianceScanRescanAnnotation: "",
+			}
+			Expect(reconciler.Client.Update(context.TODO(), platformscaninstance)).To(Succeed())
+
+			key := types.NamespacedName{Name: platformscaninstance.Name, Namespace: platformscaninstance.Namespace}
+			// Reconcile as often as the manager would after the status writes below.
+			for i := 0; i < 6; i++ {
+				_, err := reconciler.Reconcile(context.TODO(), reconcile.Request{NamespacedName: key})
+				Expect(err).To(BeNil())
+			}
+
+			scan := &compv1alpha1.ComplianceScan{}
+			Expect(reconciler.Client.Get(context.TODO(), key, scan)).To(Succeed())
+			Expect(scan.Status.Phase).To(Equal(compv1alpha1.PhaseDone))
+			Expect(scan.Status.Result).To(Equal(compv1alpha1.ResultError))
+			Expect(scan.Status.ErrorMessage).To(ContainSubstring("does not match any ProfileBundle"))
+			Expect(scan.Annotations).ToNot(HaveKey(compv1alpha1.ComplianceScanRescanAnnotation))
+			Expect(scan.Status.CurrentIndex).To(BeZero())
+		})
+		It("should not re-check the contentImage once the aggregator pod already exists", func() {
+			platformscaninstance.Spec.ContentImage = "registry.example.com/previous-content:latest"
+			_, err := reconciler.phaseAggregatingHandler(platformHandler, logger)
+			Expect(err).To(BeNil())
+
+			scan := &compv1alpha1.ComplianceScan{}
+			key := types.NamespacedName{Name: platformscaninstance.Name, Namespace: platformscaninstance.Namespace}
+			Expect(reconciler.Client.Get(context.TODO(), key, scan)).To(Succeed())
+			Expect(scan.Status.Phase).To(Equal(compv1alpha1.PhaseAggregating))
+			Expect(scan.Status.Result).ToNot(Equal(compv1alpha1.ResultError))
+		})
+		It("should not create an aggregator pod while the cache still lists one that is gone", func() {
+			aggregatorKey := types.NamespacedName{
+				Name:      getAggregatorPodName(platformscaninstance.Name),
+				Namespace: common.GetComplianceOperatorNamespace(),
+			}
+			gonePod := &corev1.Pod{}
+			Expect(reconciler.Client.Get(context.TODO(), aggregatorKey, gonePod)).To(Succeed())
+			Expect(reconciler.Client.Delete(context.TODO(), gonePod)).To(Succeed())
+			gonePod.Status.Phase = corev1.PodRunning
+
+			// Reads of the aggregator pod still return the deleted pod, as a
+			// cache does until it sees the deletion.
+			store := reconciler.Client.(runtimeclient.WithWatch)
+			reconciler.Client = interceptor.NewClient(store, interceptor.Funcs{
+				Get: func(ctx context.Context, c runtimeclient.WithWatch, key runtimeclient.ObjectKey, obj runtimeclient.Object, opts ...runtimeclient.GetOption) error {
+					if pod, ok := obj.(*corev1.Pod); ok && key == aggregatorKey {
+						gonePod.DeepCopyInto(pod)
+						return nil
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			})
+
+			platformscaninstance.Spec.ContentImage = "attacker.example.com/evil:latest"
+			_, err := reconciler.phaseAggregatingHandler(platformHandler, logger)
+			Expect(err).To(BeNil())
+
+			// No pod may be created from a contentImage that was not checked.
+			err = store.Get(context.TODO(), aggregatorKey, &corev1.Pod{})
+			Expect(k8serrors.IsNotFound(err)).To(BeTrue(), "got %v", err)
+		})
 		It("Should always set check count annotations", func() {
 			result, err := reconciler.phaseAggregatingHandler(platformHandler, logger)
 			scan := &compv1alpha1.ComplianceScan{}
 			key := types.NamespacedName{
 				Name:      platformscaninstance.Name,
-				Namespace: compliancescaninstance.Namespace,
+				Namespace: platformscaninstance.Namespace,
 			}
 			if err = reconciler.Client.Get(context.TODO(), key, scan); err != nil {
 				Fail("failed to get Platform scan instance")
