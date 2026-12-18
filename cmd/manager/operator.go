@@ -47,6 +47,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/record"
 	clusterv1alpha1 "open-cluster-management.io/api/cluster/v1alpha1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -461,6 +462,13 @@ func RunOperator(cmd *cobra.Command, args []string) {
 		os.Exit(1)
 	}
 
+	// Best-effort cleanup of default-auto-apply ScanSettings a
+	// prior version left in watched namespaces. Non-fatal -- a failure here must
+	// not stop the operator from starting.
+	if err := cleanupTenantAutoApplyScanSettings(ctx, mgr.GetAPIReader(), mgr.GetClient(), mgr.GetEventRecorderFor("compliance-operator"), namespaceList); err != nil {
+		setupLog.Error(err, "Error cleaning up tenant default-auto-apply ScanSettings; continuing.")
+	}
+
 	setupLog.Info("Starting the Cmd.")
 
 	// Start the Cmd. The context is cancelled either by OS signals or by
@@ -703,9 +711,19 @@ func ensureDefaultScanSettings(
 	si utils.CtlplaneSchedulingInfo,
 ) error {
 	var lastErr error
+	operatorNs := common.GetComplianceOperatorNamespace()
 	for _, ns := range namespaceList {
 		roles := getDefaultRoles(platform)
-		autoRemediationEnabled := defaultAutoRemediationPerPlatform[platform]
+		// The default-auto-apply ScanSetting enables bulk
+		// auto-remediation (which can reboot nodes and change shared
+		// infrastructure). A ScanSettingBinding references a ScanSetting by
+		// name, which RBAC cannot restrict, so if default-auto-apply existed in
+		// a watched (tenant) namespace, a scan-admin there could bind to it and
+		// bulk-apply remediations. Only create it in the operator namespace, so
+		// the apply flow stays with principals who hold the operator-namespace
+		// remediation-approver role. The plain default ScanSetting is still
+		// created in every watched namespace.
+		autoRemediationEnabled := defaultAutoRemediationPerPlatform[platform] && ns == operatorNs
 		d := &compv1alpha1.ScanSetting{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      defaultScanSettingsName,
@@ -749,8 +767,8 @@ func ensureDefaultScanSettings(
 				Roles: roles,
 			}
 			setupLog.Info("Ensuring ScanSetting is available",
-				"ScanSetting.Name", d.GetName(),
-				"ScanSetting.Namespace", d.GetNamespace())
+				"ScanSetting.Name", a.GetName(),
+				"ScanSetting.Namespace", a.GetNamespace())
 			aerr := crclient.Create(ctx, a)
 			if !k8serrors.IsAlreadyExists(aerr) {
 				lastErr = aerr
@@ -758,6 +776,163 @@ func ensureDefaultScanSettings(
 		}
 	}
 	return lastErr
+}
+
+// cleanupTenantAutoApplyScanSettings handles the upgrade case.
+// Earlier versions provisioned a default-auto-apply ScanSetting in every watched
+// namespace; this version only creates it in the operator namespace (a scan-admin
+// in a watched namespace could otherwise bind to it and trigger bulk
+// auto-remediation). On upgrade, a copy left behind in a watched (tenant)
+// namespace is removed when nothing uses it and it still has the settings the
+// operator gave it. It is flagged with a Warning Event instead when a
+// ScanSettingBinding still references it or an admin customized it -- so a
+// cluster that actively relies on it keeps working and the admin is told to
+// migrate.
+//
+// Reads go through the APIReader, not the manager's cache: this runs before
+// mgr.Start, so the cache is not synced yet (writes/deletes on the cached client
+// go straight to the API server and are fine).
+func cleanupTenantAutoApplyScanSettings(
+	ctx context.Context,
+	reader client.Reader,
+	writer client.Client,
+	recorder record.EventRecorder,
+	namespaceList []string,
+) error {
+	operatorNs := common.GetComplianceOperatorNamespace()
+	var lastErr error
+	for _, ns := range namespaceList {
+		if ns == operatorNs {
+			continue
+		}
+		ss := &compv1alpha1.ScanSetting{}
+		err := reader.Get(ctx, types.NamespacedName{Name: defaultAutoApplyScanSettingsName, Namespace: ns}, ss)
+		if k8serrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			lastErr = err
+			continue
+		}
+
+		inUse, err := autoApplyScanSettingInUse(ctx, reader, ns)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if inUse {
+			setupLog.Info("Leaving in-use default-auto-apply ScanSetting in watched namespace; migrate auto-apply to the operator namespace",
+				"ScanSetting.Namespace", ns, "ScanSetting.Name", defaultAutoApplyScanSettingsName)
+			recorder.Event(ss, corev1.EventTypeWarning, "InsecureAutoApplyScanSetting",
+				"This default-auto-apply ScanSetting lives in a watched namespace, where a non-operator-namespace user can "+
+					"bind it to trigger bulk auto-remediation. It is still referenced by a ScanSettingBinding, so it was not "+
+					"removed. Move the auto-apply workflow to the operator namespace and delete this ScanSetting.")
+			continue
+		}
+
+		if !isOperatorDefaultAutoApply(ss) {
+			// The name alone doesn't prove the operator created it: an admin may
+			// have made their own ScanSetting with this name. Never delete that.
+			setupLog.Info("Leaving customized default-auto-apply ScanSetting in watched namespace; it no longer matches the operator default",
+				"ScanSetting.Namespace", ns, "ScanSetting.Name", defaultAutoApplyScanSettingsName)
+			recorder.Event(ss, corev1.EventTypeWarning, "InsecureAutoApplyScanSetting",
+				"This default-auto-apply ScanSetting lives in a watched namespace, where a non-operator-namespace user can "+
+					"bind it to trigger bulk auto-remediation. It was modified after the operator created it, so it was not "+
+					"removed. Move the auto-apply workflow to the operator namespace and delete this ScanSetting.")
+			continue
+		}
+
+		setupLog.Info("Removing unused default-auto-apply ScanSetting from watched namespace",
+			"ScanSetting.Namespace", ns, "ScanSetting.Name", defaultAutoApplyScanSettingsName)
+		// The checks above looked at the object as it was read. Delete only that
+		// version of it, so a change made in the meantime (an admin customizing
+		// it) is not deleted unseen.
+		uid, rv := ss.UID, ss.ResourceVersion
+		err = writer.Delete(ctx, ss, client.Preconditions{UID: &uid, ResourceVersion: &rv})
+		if k8serrors.IsConflict(err) {
+			setupLog.Info("Leaving default-auto-apply ScanSetting in watched namespace; it changed while it was being checked",
+				"ScanSetting.Namespace", ns, "ScanSetting.Name", defaultAutoApplyScanSettingsName)
+			continue
+		}
+		if err != nil && !k8serrors.IsNotFound(err) {
+			lastErr = err
+		}
+	}
+	return lastErr
+}
+
+// isOperatorDefaultAutoApply reports whether ss still looks like the
+// default-auto-apply ScanSetting that earlier versions created: the fields the
+// operator set have its values, and every other field is unset or at its CRD
+// default. The scheduling inputs (roles, node selector, tolerations) differ per
+// cluster, so they are not compared, except that roles must be ones the
+// operator itself defaults to.
+func isOperatorDefaultAutoApply(ss *compv1alpha1.ScanSetting) bool {
+	if !ss.AutoApplyRemediations || !ss.AutoUpdateRemediations ||
+		ss.Schedule != defaultScanSettingsSchedule || ss.Suspend {
+		return false
+	}
+	known := map[string]bool{}
+	for _, roles := range defaultRolesPerPlatform {
+		for _, r := range roles {
+			known[r] = true
+		}
+	}
+	for _, r := range ss.Roles {
+		if !known[r] {
+			return false
+		}
+	}
+
+	st := ss.RawResultStorage
+	if (st.Enabled != nil && !*st.Enabled) ||
+		(st.Size != "" && st.Size != "1Gi") ||
+		(st.Rotation != 0 && st.Rotation != 3) ||
+		st.StorageClassName != nil {
+		return false
+	}
+	if len(st.PVAccessModes) > 1 || (len(st.PVAccessModes) == 1 && st.PVAccessModes[0] != corev1.ReadWriteOnce) {
+		return false
+	}
+
+	return !ss.Debug && !ss.NoExternalResources && ss.HTTPSProxy == "" &&
+		isDefaultScanTolerations(ss.ScanTolerations) &&
+		(ss.StrictNodeScan == nil || *ss.StrictNodeScan) &&
+		ss.RemediationEnforcement == "" && !ss.ShowNotApplicable &&
+		ss.PriorityClass == "" && len(ss.ScanLimits) == 0 &&
+		(ss.Timeout == "" || ss.Timeout == "30m") &&
+		(ss.MaxRetryOnTimeout == 0 || ss.MaxRetryOnTimeout == 3)
+}
+
+// isDefaultScanTolerations reports whether the scan tolerations are unset or
+// the CRD default. The operator never sets them, but the API server fills in
+// the CRD default (tolerate everything) for every ScanSetting that leaves them
+// out, so every copy the operator created carries it.
+func isDefaultScanTolerations(tolerations []corev1.Toleration) bool {
+	if len(tolerations) == 0 {
+		return true
+	}
+	return len(tolerations) == 1 &&
+		tolerations[0] == corev1.Toleration{Operator: corev1.TolerationOpExists}
+}
+
+// autoApplyScanSettingInUse reports whether any ScanSettingBinding in ns
+// references the default-auto-apply ScanSetting by name.
+func autoApplyScanSettingInUse(ctx context.Context, reader client.Reader, ns string) (bool, error) {
+	ssbs := &compv1alpha1.ScanSettingBindingList{}
+	if err := reader.List(ctx, ssbs, client.InNamespace(ns)); err != nil {
+		return false, err
+	}
+	for i := range ssbs.Items {
+		ref := ssbs.Items[i].SettingsRef
+		if ref == nil {
+			continue
+		}
+		if ref.Name == defaultAutoApplyScanSettingsName && (ref.Kind == "" || ref.Kind == "ScanSetting") {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func getDefaultRoles(platform PlatformType) []string {
