@@ -67,3 +67,11 @@ func GetResultConfigMap(owner metav1.Object, configMapName, filename, nodeName s
 		},
 	}
 }
+
+// IsResultOfNamespace tells whether a result ConfigMap comes from a scan of
+// namespace ns. Results written before the scan namespace label existed belong
+// to the operator namespace.
+func IsResultOfNamespace(cm *corev1.ConfigMap, ns string) bool {
+	scanNs, labeled := cm.Labels[common.ScanNamespaceLabel]
+	return scanNs == ns || (!labeled && ns == common.GetComplianceOperatorNamespace())
+}

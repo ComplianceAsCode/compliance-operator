@@ -556,6 +556,11 @@ func (r *ReconcileComplianceScan) phasePendingHandler(instance *compv1alpha1.Com
 		return reconcile.Result{}, err
 	}
 
+	if err := r.deleteLeftoverResults(instance); err != nil {
+		logger.Error(err, "Cannot delete leftover result ConfigMaps")
+		return reconcile.Result{}, err
+	}
+
 	// Update the scan instance, the next phase is running
 	instance.Status.Phase = compv1alpha1.PhaseLaunching
 	instance.Status.Result = compv1alpha1.ResultNotAvailable
@@ -1175,6 +1180,26 @@ func (r *ReconcileComplianceScan) deleteResultConfigMaps(instance *compv1alpha1.
 	err := r.Client.DeleteAllOf(context.Background(), &corev1.ConfigMap{}, inNs, withLabel)
 	if err != nil {
 		return err
+	}
+	return nil
+}
+
+// deleteLeftoverResults deletes the result ConfigMaps that earlier runs left
+// for the scan's name and namespace. The scanner of a new run would not
+// overwrite them, and the scan would take them for its own results.
+func (r *ReconcileComplianceScan) deleteLeftoverResults(scan *compv1alpha1.ComplianceScan) error {
+	cms := &corev1.ConfigMapList{}
+	if err := r.Client.List(context.TODO(), cms, client.InNamespace(common.GetComplianceOperatorNamespace()),
+		client.MatchingLabels{compv1alpha1.ComplianceScanLabel: scan.Name, compv1alpha1.ResultLabel: ""}); err != nil {
+		return err
+	}
+	for i := range cms.Items {
+		if !utils.IsResultOfNamespace(&cms.Items[i], scan.Namespace) {
+			continue
+		}
+		if err := r.Client.Delete(context.TODO(), &cms.Items[i]); err != nil && !errors.IsNotFound(err) {
+			return err
+		}
 	}
 	return nil
 }

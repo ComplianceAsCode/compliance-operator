@@ -159,14 +159,11 @@ func getScanConfigMaps(crClient aggregatorCrClient, scan, namespace string) ([]v
 }
 
 // resultsOfNamespace keeps the result ConfigMaps of the scan of namespace ns,
-// leaving out those of scans of the same name in other namespaces. Results
-// written before the scan namespace label existed belong to the operator
-// namespace.
+// leaving out those of scans of the same name in other namespaces.
 func resultsOfNamespace(configMaps []v1.ConfigMap, ns string) []v1.ConfigMap {
 	own := make([]v1.ConfigMap, 0, len(configMaps))
 	for i := range configMaps {
-		scanNs, labeled := configMaps[i].Labels[common.ScanNamespaceLabel]
-		if scanNs == ns || (!labeled && ns == common.GetComplianceOperatorNamespace()) {
+		if utils.IsResultOfNamespace(&configMaps[i], ns) {
 			own = append(own, configMaps[i])
 		}
 	}
