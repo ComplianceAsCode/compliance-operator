@@ -73,6 +73,28 @@ func scanSettingAsStored(ss *compv1alpha1.ScanSetting) *compv1alpha1.ScanSetting
 }
 
 var _ = Describe("Operator Startup Function tests", func() {
+	Context("Watched namespaces", func() {
+		DescribeTable("always include the operator namespace",
+			func(watched, want string) {
+				Expect(withOperatorNamespace(watched, "openshift-compliance")).To(Equal(want))
+			},
+			Entry("own namespace", "openshift-compliance", "openshift-compliance"),
+			Entry("another namespace", "team-a", "team-a,openshift-compliance"),
+			Entry("a list with the operator namespace", "team-a,openshift-compliance", "team-a,openshift-compliance"),
+			Entry("a namespace whose name contains the operator namespace's name",
+				"openshift-compliance-tenant", "openshift-compliance-tenant,openshift-compliance"),
+			Entry("a list of namespaces whose names contain the operator namespace's name",
+				"team-openshift-compliance,openshift-compliance-x", "team-openshift-compliance,openshift-compliance-x,openshift-compliance"),
+		)
+		DescribeTable("have tenant namespaces only besides the operator namespace",
+			func(watched []string, want bool) {
+				Expect(hasTenantNamespaces(watched)).To(Equal(want))
+			},
+			Entry("OwnNamespace and AllNamespaces", []string{"openshift-compliance"}, false),
+			Entry("SingleNamespace", []string{"team-a", "openshift-compliance"}, true),
+			Entry("MultiNamespace", []string{"team-a", "team-b", "openshift-compliance"}, true),
+		)
+	})
 	Context("Operator log format", func() {
 		It("logs in the ISO8601TimeEncoder human-readable format", func() {
 			encoder := operatorTimeEncoder()

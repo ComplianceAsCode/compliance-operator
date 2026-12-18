@@ -351,3 +351,76 @@ func TestBundleMatchesConfigRBAC(t *testing.T) {
 		}
 	}
 }
+
+// operatorRoleRulesOn returns the rules of the operator's ClusterRole (from
+// config/rbac, which the Helm chart links to) that cover resource.
+func operatorRoleRulesOn(t *testing.T, resource string) []rbacv1.PolicyRule {
+	t.Helper()
+	operator, ok := loadClusterRoles(t)["compliance-operator"]
+	if !ok {
+		t.Fatalf("ClusterRole compliance-operator not found in %s", rbacDir)
+	}
+	var rules []rbacv1.PolicyRule
+	for _, rule := range operator.Rules {
+		if contains(rule.Resources, resource) {
+			rules = append(rules, rule)
+		}
+	}
+	return rules
+}
+
+// TestOperatorOnlyGetsTheBuiltinEditAndAdminRoles: to decide how it treats
+// tenant namespaces, the operator checks whether the built-in edit and admin
+// ClusterRoles can write CO resources. It may get those two roles and nothing
+// else about ClusterRoles, and the OLM bundle grants the same.
+func TestOperatorOnlyGetsTheBuiltinEditAndAdminRoles(t *testing.T) {
+	want := []rbacv1.PolicyRule{{
+		APIGroups:     []string{"rbac.authorization.k8s.io"},
+		Resources:     []string{"clusterroles"},
+		ResourceNames: []string{"edit", "admin"},
+		Verbs:         []string{"get"},
+	}}
+	if got := operatorRoleRulesOn(t, "clusterroles"); !reflect.DeepEqual(got, want) {
+		t.Errorf("rules of ClusterRole compliance-operator on clusterroles in %s: got %+v, want %+v", rbacDir, got, want)
+	}
+
+	path := filepath.Join("..", "bundle", "manifests", "compliance-operator.clusterserviceversion.yaml")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	var csv struct {
+		Spec struct {
+			Install struct {
+				Spec struct {
+					ClusterPermissions []struct {
+						ServiceAccountName string              `json:"serviceAccountName"`
+						Rules              []rbacv1.PolicyRule `json:"rules"`
+					} `json:"clusterPermissions"`
+				} `json:"spec"`
+			} `json:"install"`
+		} `json:"spec"`
+	}
+	if err := yaml.Unmarshal(data, &csv); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	found := false
+	for _, perm := range csv.Spec.Install.Spec.ClusterPermissions {
+		if perm.ServiceAccountName != "compliance-operator" {
+			continue
+		}
+		found = true
+		var got []rbacv1.PolicyRule
+		for _, rule := range perm.Rules {
+			if contains(rule.Resources, "clusterroles") {
+				got = append(got, rule)
+			}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("cluster permissions of compliance-operator on clusterroles in %s: got %+v, want %+v (run make bundle)", path, got, want)
+		}
+	}
+	if !found {
+		t.Errorf("%s: no cluster permissions for the compliance-operator service account", path)
+	}
+}

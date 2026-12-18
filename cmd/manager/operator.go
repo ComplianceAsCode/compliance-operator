@@ -225,9 +225,7 @@ func RunOperator(cmd *cobra.Command, args []string) {
 	if namespace != "" {
 		setupLog.Info("Watching", "namespace", namespace)
 		// Force watch of compliance-operator-namespace so it gets added to the cache
-		if !strings.Contains(namespace, common.GetComplianceOperatorNamespace()) {
-			namespace = namespace + "," + common.GetComplianceOperatorNamespace()
-		}
+		namespace = withOperatorNamespace(namespace, common.GetComplianceOperatorNamespace())
 	} else {
 		setupLog.Info("Watching all namespaces")
 	}
@@ -408,6 +406,14 @@ func RunOperator(cmd *cobra.Command, args []string) {
 	}
 
 	// Setup all Controllers
+	// Before the controllers are added: they subscribe to the changes of the
+	// restriction of tenant namespaces, and they must not act on tenant
+	// namespaces before it is decided.
+	if err := setUpTenantNamespacePolicy(ctx, mgr, preStartClient, namespaceList); err != nil {
+		setupLog.Error(err, "unable to set up the tenant namespace policy")
+		os.Exit(1)
+	}
+
 	if err := controller.AddToManager(mgr, met, si, kubeClient); err != nil {
 		setupLog.Error(err, "")
 		os.Exit(1)
@@ -483,6 +489,52 @@ func RunOperator(cmd *cobra.Command, args []string) {
 		setupLog.Error(err, "Manager exited non-zero")
 		os.Exit(1)
 	}
+}
+
+// setUpTenantNamespacePolicy reads how tenant namespaces are treated from the
+// environment and, in the auto mode, checks the built-in edit and admin
+// ClusterRoles now and then while the manager runs. OwnNamespace and
+// AllNamespaces installs have no tenant namespaces, so nothing is checked, and
+// the objects of every namespace are treated as before.
+func setUpTenantNamespacePolicy(ctx context.Context, mgr manager.Manager, reader client.Reader, namespaces []string) error {
+	policy := common.SetTenantNamespacePolicy(os.Getenv(common.TenantNamespacePolicyEnvVar))
+	common.SetTenantNamespacesWatched(hasTenantNamespaces(namespaces))
+	if !hasTenantNamespaces(namespaces) {
+		return nil
+	}
+	setupLog.Info("Watching tenant namespaces", "policy", policy, "variable", common.TenantNamespacePolicyEnvVar)
+	if policy != common.TenantNamespacePolicyAuto {
+		return nil
+	}
+	// Until this check, tenant namespaces are restricted.
+	checkCtx, cancel := context.WithTimeout(ctx, common.BuiltinRoleCheckInterval)
+	defer cancel()
+	common.CheckBuiltinRoles(checkCtx, reader)
+	return mgr.Add(&common.BuiltinRoleChecker{Reader: mgr.GetAPIReader(), Interval: common.BuiltinRoleCheckInterval})
+}
+
+// hasTenantNamespaces returns whether namespaces has a namespace other than
+// the operator namespace.
+func hasTenantNamespaces(namespaces []string) bool {
+	for _, ns := range namespaces {
+		if common.IsTenantNamespace(ns) {
+			return true
+		}
+	}
+	return false
+}
+
+// withOperatorNamespace returns the comma-separated list of watched namespaces
+// with the operator namespace added, unless the list has it already. The
+// list is compared by name: a watched namespace whose name contains the
+// operator namespace's name is another namespace.
+func withOperatorNamespace(watchNamespaces, operatorNamespace string) string {
+	for _, ns := range strings.Split(watchNamespaces, ",") {
+		if ns == operatorNamespace {
+			return watchNamespaces
+		}
+	}
+	return watchNamespaces + "," + operatorNamespace
 }
 
 func getValidPlatform(p string) PlatformType {

@@ -58,6 +58,8 @@ spec:
               value: "ghcr.io/complianceascode/compliance-operator:latest"
             - name: RELATED_IMAGE_PROFILE
               value: "ghcr.io/complianceascode/k8scontent:latest"
+            - name: TENANT_NAMESPACE_POLICY
+              value: {{ .Values.tenantNamespacePolicy | default "auto" | quote }}
           volumeMounts:
             - name: serving-cert
               mountPath: /var/run/secrets/serving-cert

@@ -179,3 +179,12 @@ rules:
       - get
       - list
       - patch
+  - apiGroups:
+      - rbac.authorization.k8s.io
+    resources:
+      - clusterroles # Whether the built-in edit and admin roles can write CO resources decides how tenant namespaces are treated
+    resourceNames:
+      - edit
+      - admin
+    verbs:
+      - get
