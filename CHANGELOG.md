@@ -11,10 +11,21 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Honor cluster TLS named-group preferences for result, webhook, and metrics
   servers when strict TLS adherence is required ([ROX-37736](https://redhat.atlassian.net/browse/ROX-37736)).
+- In SingleNamespace and MultiNamespace installs, the resources of a watched
+  namespace other than the operator's own may only change the cluster when the
+  namespace is listed in the new `AUTHORIZED_NAMESPACES` environment variable.
+  In the other namespaces, the operator doesn't apply or remove remediations
+  nor run suites that apply them automatically, and scans only run content of a
+  ProfileBundle in the operator namespace, without TailoredProfiles or CEL.
+  Installs that rely on remediations or tailoring in those namespaces need to
+  set the variable after upgrading. See [the installation
+  guide](doc/install.md#watching-other-namespaces).
 
 ### Fixes
 
--
+- Scans of the same name in different watched namespaces no longer share their
+  settings and results, and a suite only acts on the scans and remediations of
+  its own namespace.
 
 ### Internal Changes
 

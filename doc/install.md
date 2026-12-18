@@ -98,6 +98,51 @@ $ oc get deploy --namespace openshift-compliance
 $ oc get pods --namespace openshift-compliance
 ```
 
+## Watching other namespaces
+
+When its OperatorGroup targets namespaces other than its own
+(SingleNamespace and MultiNamespace installs), the operator also handles its
+resources in those namespaces. It acts on them with its own service account,
+so by default it only scans there and doesn't change the cluster:
+
+| Resource in a watched namespace other than the operator's | Unless the namespace is authorized |
+|---|---|
+| ComplianceRemediation | not applied or removed; a changed `spec.apply` is reported in its status |
+| ComplianceSuite, or ScanSetting, with `autoApplyRemediations` | the suite doesn't run; its status says why |
+| `compliance.openshift.io/apply-remediations` annotation on a suite | ignored, with a warning event |
+| ComplianceScan | runs only OpenSCAP content of a ProfileBundle in the operator namespace (same image and file), without a TailoredProfile |
+| ProfileBundle | parsed only if a ProfileBundle in the operator namespace has the same spec, like the default `ocp4` and `rhcos4` bundles |
+
+To authorize namespaces, list them in the `AUTHORIZED_NAMESPACES` environment
+variable of the operator, separated by commas, or set it to `*` for all the
+watched namespaces. With OLM, set it in the Subscription; OLM then restarts the
+operator:
+
+```yaml
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: compliance-operator-sub
+  namespace: openshift-compliance
+spec:
+  # ...
+  config:
+    env:
+    - name: AUTHORIZED_NAMESPACES
+      value: "team-a,team-b"
+```
+
+Only authorize a namespace if you trust everyone who can create or edit
+Compliance Operator resources in it, because the operator applies the
+remediations of that namespace to the whole cluster. When OLM aggregates the
+operator's roles into the `edit` and `admin` roles, that includes every user
+with those roles in the namespace. Before authorizing a namespace, review its
+ComplianceRemediations, ComplianceSuites, ScanSettings and ProfileBundles: they
+take effect once it is authorized.
+
+The operator namespace is always authorized, so OwnNamespace and AllNamespaces
+installs are not affected.
+
 ## Namespace removal
 
 Many custom resources deployed with the compliance operators use finalizers
