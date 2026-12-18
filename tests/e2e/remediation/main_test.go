@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strings"
 	"testing"
+	"time"
 
 	compv1alpha1 "github.com/ComplianceAsCode/compliance-operator/pkg/apis/compliance/v1alpha1"
 	"github.com/ComplianceAsCode/compliance-operator/tests/e2e/framework"
@@ -14,6 +16,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/util/retry"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 var brokenContentImagePath string
@@ -46,6 +51,26 @@ func TestMain(m *testing.M) {
 		}
 	}
 	os.Exit(exitCode)
+}
+
+// recordPayloadDigest plays the role of the operator's aggregator, which is the
+// only principal allowed to write complianceremediations/status. The operator
+// refuses to apply or unapply a remediation whose payload has no recorded
+// digest, so remediations created by hand in these tests need one.
+func recordPayloadDigest(f *framework.Framework, rem *compv1alpha1.ComplianceRemediation) error {
+	key := types.NamespacedName{Name: rem.Name, Namespace: rem.Namespace}
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		cur := &compv1alpha1.ComplianceRemediation{}
+		if err := f.Client.Get(context.TODO(), key, cur); err != nil {
+			return err
+		}
+		digest, err := cur.Spec.Current.Digest(cur.GetScan())
+		if err != nil {
+			return err
+		}
+		cur.Status.CurrentPayloadDigest = digest
+		return f.Client.Client.Status().Update(context.TODO(), cur)
+	})
 }
 
 func TestApplyGenericRemediation(t *testing.T) {
@@ -85,6 +110,9 @@ func TestApplyGenericRemediation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Client.Delete(context.TODO(), genericRem)
+	if err := recordPayloadDigest(f, genericRem); err != nil {
+		t.Fatal(err)
+	}
 	err = f.WaitForRemediationState(remName, f.OperatorNamespace, compv1alpha1.RemediationApplied)
 	if err != nil {
 		t.Fatal(err)
@@ -171,6 +199,9 @@ func TestPatchGenericRemediation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Client.Delete(context.TODO(), genericRem)
+	if err := recordPayloadDigest(f, genericRem); err != nil {
+		t.Fatal(err)
+	}
 
 	err = f.WaitForRemediationState(remName, f.OperatorNamespace, compv1alpha1.RemediationApplied)
 	if err != nil {
@@ -231,6 +262,9 @@ func TestGenericRemediationFailsWithUnknownType(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Client.Delete(context.TODO(), genericRem)
+	if err := recordPayloadDigest(f, genericRem); err != nil {
+		t.Fatal(err)
+	}
 	err = f.WaitForRemediationState(remName, f.OperatorNamespace, compv1alpha1.RemediationError)
 	if err != nil {
 		t.Fatal(err)
@@ -468,5 +502,188 @@ func TestVariableTemplate(t *testing.T) {
 	err = f.AssertHasCheck(suiteName, scanName, auditProfileSet)
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func newConfigMapRemediation(f *framework.Framework, remName, cmName, value string) *compv1alpha1.ComplianceRemediation {
+	unstruct := &unstructured.Unstructured{}
+	unstruct.SetUnstructuredContent(map[string]interface{}{
+		"kind":       "ConfigMap",
+		"apiVersion": "v1",
+		"metadata": map[string]interface{}{
+			"name":      cmName,
+			"namespace": f.OperatorNamespace,
+		},
+		"data": map[string]interface{}{"key": value},
+	})
+	return &compv1alpha1.ComplianceRemediation{
+		ObjectMeta: metav1.ObjectMeta{Name: remName, Namespace: f.OperatorNamespace},
+		Spec: compv1alpha1.ComplianceRemediationSpec{
+			ComplianceRemediationSpecMeta: compv1alpha1.ComplianceRemediationSpecMeta{Apply: true},
+			Current:                       compv1alpha1.ComplianceRemediationPayload{Object: unstruct},
+		},
+	}
+}
+
+// A remediation nobody generated (no digest recorded by the operator) must not
+// be applied, and the user must be told why instead of seeing it wait silently.
+func TestHandMadeRemediationIsNotApplied(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+	remName := "test-hand-made-remediation"
+	cmName := "hand-made-rem-cm"
+	rem := newConfigMapRemediation(f, remName, cmName, "value")
+	if err := f.Client.Create(context.TODO(), rem, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), rem)
+
+	key := types.NamespacedName{Name: remName, Namespace: f.OperatorNamespace}
+	err := wait.PollImmediate(framework.RetryInterval, framework.Timeout, func() (bool, error) {
+		cur := &compv1alpha1.ComplianceRemediation{}
+		if err := f.Client.Get(context.TODO(), key, cur); err != nil {
+			return false, nil
+		}
+		return cur.Status.ErrorMessage != "", nil
+	})
+	if err != nil {
+		t.Fatalf("the remediation never reported why it is not applied: %v", err)
+	}
+
+	// Give the controller time to (wrongly) act, then check it didn't.
+	time.Sleep(30 * time.Second)
+	cur := &compv1alpha1.ComplianceRemediation{}
+	if err := f.Client.Get(context.TODO(), key, cur); err != nil {
+		t.Fatal(err)
+	}
+	if cur.Status.ApplicationState == compv1alpha1.RemediationApplied {
+		t.Fatalf("remediation without a recorded digest was applied")
+	}
+	if !strings.Contains(cur.Status.ErrorMessage, "rerun the scan") {
+		t.Fatalf("unexpected status message: %q", cur.Status.ErrorMessage)
+	}
+	err = f.Client.Get(context.TODO(), types.NamespacedName{Name: cmName, Namespace: f.OperatorNamespace}, &corev1.ConfigMap{})
+	if !apierrors.IsNotFound(err) {
+		t.Fatalf("ConfigMap from a remediation without a digest exists (err=%v)", err)
+	}
+}
+
+// Editing the payload of an applied remediation (which anyone with update on
+// the remediation can do) must not change what the operator applies.
+func TestEditedRemediationPayloadIsRefused(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+	remName := "test-edited-remediation"
+	cmName := "edited-rem-cm"
+	rem := newConfigMapRemediation(f, remName, cmName, "original")
+	if err := f.Client.Create(context.TODO(), rem, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), rem)
+	if err := recordPayloadDigest(f, rem); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.WaitForRemediationState(remName, f.OperatorNamespace, compv1alpha1.RemediationApplied); err != nil {
+		t.Fatal(err)
+	}
+
+	key := types.NamespacedName{Name: remName, Namespace: f.OperatorNamespace}
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		cur := &compv1alpha1.ComplianceRemediation{}
+		if err := f.Client.Get(context.TODO(), key, cur); err != nil {
+			return err
+		}
+		if err := unstructured.SetNestedField(cur.Spec.Current.Object.Object, "edited", "data", "key"); err != nil {
+			return err
+		}
+		return f.Client.Update(context.TODO(), cur)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.WaitForRemediationState(remName, f.OperatorNamespace, compv1alpha1.RemediationError); err != nil {
+		t.Fatal(err)
+	}
+
+	cm := &corev1.ConfigMap{}
+	if err := f.Client.Get(context.TODO(), types.NamespacedName{Name: cmName, Namespace: f.OperatorNamespace}, cm); err != nil {
+		t.Fatal(err)
+	}
+	if cm.Data["key"] != "original" {
+		t.Fatalf("edited payload reached the cluster: %q", cm.Data["key"])
+	}
+}
+
+// Moving a remediation to another scan changes what the operator does with it
+// (which pool it pauses, which scan it reports to), so the label is part of
+// what the digest vouches for.
+func TestRelabeledRemediationIsRefused(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+	remName := "test-relabeled-remediation"
+	cmName := "relabeled-rem-cm"
+	rem := newConfigMapRemediation(f, remName, cmName, "value")
+	rem.Labels = map[string]string{compv1alpha1.ComplianceScanLabel: "scan-a"}
+	if err := f.Client.Create(context.TODO(), rem, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), rem)
+	if err := recordPayloadDigest(f, rem); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.WaitForRemediationState(remName, f.OperatorNamespace, compv1alpha1.RemediationApplied); err != nil {
+		t.Fatal(err)
+	}
+
+	key := types.NamespacedName{Name: remName, Namespace: f.OperatorNamespace}
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		cur := &compv1alpha1.ComplianceRemediation{}
+		if err := f.Client.Get(context.TODO(), key, cur); err != nil {
+			return err
+		}
+		cur.Labels[compv1alpha1.ComplianceScanLabel] = "scan-b"
+		return f.Client.Update(context.TODO(), cur)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.WaitForRemediationState(remName, f.OperatorNamespace, compv1alpha1.RemediationError); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A scan whose content image matches no ProfileBundle must end in ERROR without
+// running any pod.
+func TestScanWithUnknownContentImageIsRejected(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+	scanName := "test-unknown-content-image"
+	scan := &compv1alpha1.ComplianceScan{
+		ObjectMeta: metav1.ObjectMeta{Name: scanName, Namespace: f.OperatorNamespace},
+		Spec: compv1alpha1.ComplianceScanSpec{
+			ScanType:     compv1alpha1.ScanTypePlatform,
+			ContentImage: "registry.invalid/not-a-profilebundle:latest",
+			Profile:      "xccdf_org.ssgproject.content_profile_moderate",
+			Content:      "ssg-ocp4-ds.xml",
+		},
+	}
+	if err := f.Client.Create(context.TODO(), scan, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), scan)
+
+	if err := f.WaitForScanStatus(f.OperatorNamespace, scanName, compv1alpha1.PhaseDone); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.AssertScanIsInError(scanName, f.OperatorNamespace); err != nil {
+		t.Fatal(err)
+	}
+	pods := &corev1.PodList{}
+	if err := f.Client.List(context.TODO(), pods, client.InNamespace(f.OperatorNamespace),
+		client.MatchingLabels{compv1alpha1.ComplianceScanLabel: scanName}); err != nil {
+		t.Fatal(err)
+	}
+	if len(pods.Items) != 0 {
+		t.Fatalf("a rejected scan started %d pod(s)", len(pods.Items))
 	}
 }
