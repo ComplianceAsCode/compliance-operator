@@ -386,7 +386,8 @@ The Compliance Operator creates two `ScanSetting` objects on startup:
    using a 1GBi PV and keeping the last three results. Remediations are neither applied nor updated
    automatically.
  * **default-auto-apply**: As above, except both autoApplyRemediations and autoUpdateRemediations
-   are set to true.
+   are set to true. It is created only in the operator namespace, so it is not available in
+   other watched namespaces.
 
 ## Linking the "what" with the "how"
 
@@ -575,7 +576,12 @@ In the `spec`:
   required in the NIST SP 800-53 moderate profile.
 * **contentImage**: The security checklist definition or datastream
   (the XCCDF/SCAP file) will need to come from a container image. This is
-  where the image is specified.
+  where the image is specified. The image and `content` file must match a
+  `VALID` `ProfileBundle` in the scan's namespace (see `oc get profilebundle`).
+  The scan waits while the bundle is being parsed (its `errormsg` names the
+  bundle), and ends in `ERROR`, without starting pods from that content, if
+  there is no such bundle. The `ghcr.io/...` image in the
+  examples is the upstream default; use the image your `ProfileBundle` lists.
 * **rule**: Optionally, you can tell the scan to run a single rule. This rule
   has to be identified with the XCCDF ID, and has to belong to the specified
   profile. Note that you can skip this parameter, and if so, the scan will run

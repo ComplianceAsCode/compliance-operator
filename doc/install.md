@@ -82,6 +82,58 @@ definitions](https://helm.sh/docs/chart_best_practices/custom_resource_definitio
 You must do this manually if you want to remove the custom resource definitions
 required by the compliance-operator.
 
+### Upgrading a Helm install
+
+`helm upgrade` does not update custom resource definitions either. Apply them
+by hand before upgrading the release, otherwise the API server prunes fields
+the new operator writes. Use the definitions in `config/crd/bases/`; the
+copies in the chart's `crds/` directory are not complete:
+
+```
+$ kubectl apply --server-side --force-conflicts -f config/crd/bases/
+```
+
+This matters for `ComplianceRemediation`: the operator records a payload digest
+in `status.currentPayloadDigest`, and without the updated CRD the field is
+dropped, so remediations are never applied.
+
+## Upgrading SingleNamespace and MultiNamespace installs
+
+The namespaces the operator watches other than its own are tenant namespaces.
+See [Tenant namespaces](rbac.md#tenant-namespaces). With the default policy,
+`auto`, they are restricted while OLM role aggregation lets `edit` and `admin`
+write CO resources. If aggregation is on when you upgrade, in tenant namespaces:
+
+- Scans and bindings run the content of the operator namespace's ProfileBundle
+  of the same name. Tenant ProfileBundles with other content are not parsed
+  (see [Custom content for tenant namespaces](rbac.md#custom-content-for-tenant-namespaces)).
+- Remediations are not applied, updated or removed, also not automatically or
+  through the suite annotations, which are removed. `spec.apply` is kept at the
+  application state. Objects applied earlier stay.
+- Scans with `scannerType: CEL` are refused.
+- TailoredProfile values are checked against the operator namespace's
+  Variables.
+
+When aggregation is turned off later, these restrictions lift by themselves.
+What was refused or held back while restricted stays inert until it changes
+(see [Leftovers from while restricted](rbac.md#leftovers-from-while-restricted)):
+tenant ProfileBundles that weren't parsed, CustomRules, and auto-apply of
+bindings and suites. Approve again the remediations whose approval was set back.
+
+If aggregation is already off when you upgrade, tenant namespaces work as
+before, except that a scan with the name of a scan of the operator namespace is
+refused.
+
+To keep the previous behavior, set `TENANT_NAMESPACE_POLICY=unrestricted`
+before upgrading (see [Setting the policy](rbac.md#setting-the-policy)).
+
+In all installs, a scan whose `profile` or `rule` is not an XCCDF ID (letters,
+digits, `.`, `_`, `-`) is refused. A scan of a tenant namespace that runs
+during the upgrade can end in `ERROR`; rerun it.
+
+OwnNamespace and AllNamespaces installs have no tenant namespaces and are
+otherwise not affected, whatever the policy.
+
 ## Verifying the installation
 
 You can verify the operator deployed successfully by inspecting the cluster service version:

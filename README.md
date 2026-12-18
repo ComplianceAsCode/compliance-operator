@@ -12,4 +12,6 @@ operator leverages OpenSCAP under the hood to perform the scans.
 
 [Usage Guide](doc/usage.md)
 
+[Access Control (RBAC)](doc/rbac.md)
+
 [Contributor Guide](doc/contributor.md)
