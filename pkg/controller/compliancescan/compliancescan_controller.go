@@ -696,7 +696,7 @@ func (r *ReconcileComplianceScan) createKubeletConfigCM(instance *compv1alpha1.C
 	kubeletConfigCM := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      getKubeletCMNameForScan(instance, node),
-			Namespace: instance.Namespace,
+			Namespace: common.GetComplianceOperatorNamespace(),
 			CreationTimestamp: metav1.Time{
 				Time: time.Now(),
 			},
@@ -743,7 +743,7 @@ func (r *ReconcileComplianceScan) handleRuntimeKubeletConfig(instance *compv1alp
 	for _, node := range nodes.Items {
 		// check if the configmap already exists for the node
 		kubeletConfigCM := &corev1.ConfigMap{}
-		err := r.Client.Get(context.TODO(), types.NamespacedName{Name: getKubeletCMNameForScan(instance, &node), Namespace: instance.Namespace}, kubeletConfigCM)
+		err := r.Client.Get(context.TODO(), types.NamespacedName{Name: getKubeletCMNameForScan(instance, &node), Namespace: common.GetComplianceOperatorNamespace()}, kubeletConfigCM)
 		if err != nil {
 			if !errors.IsNotFound(err) {
 				logger.Error(err, "Error getting the configmap for the runtime kubeletconfig", "node", node.Name)
