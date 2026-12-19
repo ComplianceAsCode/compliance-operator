@@ -424,7 +424,7 @@ func (ph *platformScanTypeHandler) gatherResults() (compv1alpha1.ComplianceScanS
 		checkListOpts := client.MatchingLabels{
 			compv1alpha1.ComplianceScanLabel: ph.scan.Name,
 		}
-		if err := ph.r.Client.List(context.TODO(), &checkList, &checkListOpts); err != nil {
+		if err := ph.r.Client.List(context.TODO(), &checkList, client.InNamespace(ph.scan.Namespace), &checkListOpts); err != nil {
 			isReady = false
 		}
 		overallResult := compv1alpha1.ResultCompliant

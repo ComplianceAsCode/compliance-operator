@@ -2,10 +2,12 @@ package complianceremediation
 
 import (
 	"context"
+	"os"
 	"strings"
 
 	"github.com/ComplianceAsCode/compliance-operator/pkg/apis"
 	compv1alpha1 "github.com/ComplianceAsCode/compliance-operator/pkg/apis/compliance/v1alpha1"
+	"github.com/ComplianceAsCode/compliance-operator/pkg/controller/common"
 	"github.com/ComplianceAsCode/compliance-operator/pkg/controller/metrics"
 	"github.com/ComplianceAsCode/compliance-operator/pkg/controller/metrics/metricsfakes"
 	"github.com/clarketm/json"
@@ -47,6 +49,8 @@ var _ = Describe("Testing complianceremediation controller", func() {
 	}
 
 	BeforeEach(func() {
+		// These remediations aren't in the operator namespace.
+		Expect(os.Setenv(common.AuthorizedNamespacesEnv, "*")).To(Succeed())
 		objs := []runtime.Object{}
 
 		testRemLabels = make(map[string]string)
