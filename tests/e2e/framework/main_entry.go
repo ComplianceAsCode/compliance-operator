@@ -6,13 +6,18 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	compv1alpha1 "github.com/ComplianceAsCode/compliance-operator/pkg/apis/compliance/v1alpha1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/wait"
 )
 
 func NewFramework(opts ...Option) *Framework {
@@ -78,6 +83,15 @@ func (f *Framework) SetUp() error {
 		return fmt.Errorf("failed to setup test resources: %w", err)
 	}
 
+	// The operator's TLS security profile watcher watches the APIServer
+	// resource of config.openshift.io, which a plain Kubernetes cluster
+	// doesn't serve; a stub of it keeps the operator running there.
+	if !f.isOnOpenShift() {
+		if err := f.ensureStubAPIServer(); err != nil {
+			return fmt.Errorf("creating the stub APIServer resource: %w", err)
+		}
+	}
+
 	err = f.addFrameworks()
 	if err != nil {
 		return err
@@ -126,7 +140,7 @@ func (f *Framework) SetUp() error {
 
 	arch := f.ClusterArchitecture()
 
-	if ExpectsRhcos4ProfileBundle(arch) {
+	if ExpectsRhcos4ProfileBundle(arch) && f.isOnOpenShift() {
 		err = f.WaitForProfileBundleStatus("rhcos4", compv1alpha1.DataStreamValid)
 		if err != nil {
 			return err
@@ -135,9 +149,30 @@ func (f *Framework) SetUp() error {
 		log.Printf("skipping rhcos4 ProfileBundle wait for architecture %s", arch.String())
 	}
 
+	if !f.isOnOpenShift() {
+		// The operator's generic platform creates no default ProfileBundles,
+		// so the tests provide the ocp4 bundle themselves, with the content
+		// image the run was given.
+		contentImage := os.Getenv("CONTENT_IMAGE")
+		if contentImage == "" {
+			return fmt.Errorf("the CONTENT_IMAGE environment variable is not set")
+		}
+		if err := f.ensureProfileBundle("ocp4", f.OperatorNamespace, contentImage); err != nil {
+			return err
+		}
+	}
+
 	err = f.WaitForProfileBundleStatus("ocp4", compv1alpha1.DataStreamValid)
 	if err != nil {
 		return err
+	}
+
+	// With WithTenantNamespaces, make the operator watch the tenant
+	// namespaces now that it runs and its own ProfileBundles are parsed.
+	if len(f.tenantNamespaceNames) > 0 {
+		if err := f.setupTenantNamespaces(); err != nil {
+			return err
+		}
 	}
 
 	if os.Getenv("SKIP_MCP_SETUP") != "" {
@@ -177,7 +212,118 @@ func (f *Framework) SetUp() error {
 	return nil
 }
 
-// tearDown performs any tasks necessary to cleanup resources leftover from testing
+// stubAPIServerCRDYAML is a minimal APIServer CRD of config.openshift.io:
+// enough for the operator's TLS security profile watcher to watch something
+// on a plain Kubernetes cluster, where the real API doesn't exist. Everything
+// the operator reads from it falls back to secure defaults on an empty spec.
+const stubAPIServerCRDYAML = `
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: apiservers.config.openshift.io
+spec:
+  group: config.openshift.io
+  scope: Cluster
+  names:
+    plural: apiservers
+    singular: apiserver
+    kind: APIServer
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          x-kubernetes-preserve-unknown-fields: true
+      subresources:
+        status: {}
+`
+
+// stubAPIServerYAML is the cluster object of the stub APIServer resource.
+const stubAPIServerYAML = `
+apiVersion: config.openshift.io/v1
+kind: APIServer
+metadata:
+  name: cluster
+spec: {}
+`
+
+// ensureStubAPIServer applies the stub APIServer resource, waiting for its
+// CRD to be established before creating the object, and ignoring whether they
+// exist already.
+func (f *Framework) ensureStubAPIServer() error {
+	log.Print("creating the stub APIServer resource of config.openshift.io")
+	if _, err := f.applyYAMLTolerantly(stubAPIServerCRDYAML); err != nil {
+		return err
+	}
+	// The object can only be created once the API server serves the CRD,
+	// which takes a moment after the CRD is created.
+	err := wait.PollImmediate(time.Second, time.Minute, func() (bool, error) {
+		return f.applyYAMLTolerantly(stubAPIServerYAML)
+	})
+	if err != nil {
+		return fmt.Errorf("waiting for the stub APIServer to be servable: %w", err)
+	}
+	return nil
+}
+
+// applyYAMLTolerantly applies a YAML string and reports whether every document
+// exists now: a document that exists already counts as applied, and one whose
+// kind the API server doesn't serve yet (a CRD that isn't established) just
+// isn't applied yet.
+func (f *Framework) applyYAMLTolerantly(y string) (bool, error) {
+	documents, err := f.readYAML([]byte(y))
+	if err != nil {
+		return false, err
+	}
+	for _, d := range documents {
+		obj, err := unmarshalJSON(d)
+		if err != nil {
+			return false, err
+		}
+		obj.SetNamespace(f.OperatorNamespace)
+		err = f.Client.CreateWithoutCleanup(context.TODO(), obj)
+		if err == nil || apierrors.IsAlreadyExists(err) {
+			continue
+		}
+		if runtime.IsNotRegisteredError(err) || meta.IsNoMatchError(err) ||
+			strings.Contains(err.Error(), "the server could not find the requested resource") {
+			// The kind isn't served yet, or the client's cached discovery
+			// hasn't seen it; forget the cache so the next attempt sees it.
+			f.schemeMutex.Lock()
+			f.restMapper.Reset()
+			f.schemeMutex.Unlock()
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+// deleteStubAPIServer removes the stub APIServer resource. Deleting its CRD
+// removes the cluster object with it. It ignores whether they exist: on a
+// plain Kubernetes cluster only SetUp creates them.
+func (f *Framework) deleteStubAPIServer() {
+	documents, err := f.readYAML([]byte(stubAPIServerCRDYAML))
+	if err != nil {
+		log.Printf("reading the stub APIServer CRD: %v", err)
+		return
+	}
+	for _, d := range documents {
+		obj, err := unmarshalJSON(d)
+		if err != nil {
+			log.Printf("reading the stub APIServer CRD: %v", err)
+			continue
+		}
+		obj.SetNamespace(f.OperatorNamespace)
+		if err := f.Client.Delete(context.TODO(), obj); err != nil && !apierrors.IsNotFound(err) {
+			log.Printf("deleting the stub APIServer CRD: %v", err)
+		}
+	}
+}
+
+// TearDown performs any tasks necessary to cleanup resources leftover from testing
 // and assumes a specific order. All namespaced resources must be cleaned up before
 // deleting the cluster-wide resources, like roles, service accounts, or the deployment.
 // If we don't properly cleanup resources before deleting CRDs, it leaves resources in a
@@ -187,6 +333,20 @@ func (f *Framework) TearDown() error {
 	// before we start deleting resources.
 	if f.stopPodLogs != nil {
 		f.stopPodLogs()
+	}
+
+	// Delete the tenant namespaces while the operator still runs: their
+	// objects' finalizers need it to clean up the workloads it created in
+	// the operator namespace.
+	if err := f.teardownTenantNamespaces(); err != nil {
+		return err
+	}
+
+	// Undo what SetUp did outside the operator namespace on a plain
+	// Kubernetes cluster, best effort: the stub APIServer resource is only
+	// there for the operator's TLS watcher.
+	if !f.isOnOpenShift() {
+		f.deleteStubAPIServer()
 	}
 
 	// Make sure all scans are cleaned up before we delete the CRDs. Scans should be cleaned up

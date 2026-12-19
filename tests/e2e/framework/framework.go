@@ -82,6 +82,12 @@ type Framework struct {
 	// suites with lanes set it.
 	pinOperatorToMasters bool
 
+	// tenantNamespaceNames are the names WithTenantNamespaces was given, and
+	// tenantNamespaces the namespaces SetUp created for them: the operator
+	// watches them besides its own namespace, like a MultiNamespace install.
+	tenantNamespaceNames []string
+	tenantNamespaces     []string
+
 	restMapper *restmapper.DeferredDiscoveryRESTMapper
 
 	projectRoot       string

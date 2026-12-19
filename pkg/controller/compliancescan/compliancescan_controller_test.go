@@ -487,14 +487,14 @@ var _ = Describe("Testing compliancescan controller phases", func() {
 				cm := &corev1.ConfigMap{}
 				cmKey := types.NamespacedName{
 					Name:      getKubeletCMNameForScan(compliancescaninstance, nodeinstance1),
-					Namespace: compliancescaninstance.Namespace,
+					Namespace: common.GetComplianceOperatorNamespace(),
 				}
 				err = reconciler.Client.Get(context.TODO(), cmKey, cm)
 				Expect(err).To(BeNil())
 				Expect(cm.Data[KubeletConfigMapName]).To(Equal(`{"kubeletconfig": {"kind": "KubeletConfiguration", "apiVersion": "kubelet.config.k8s.io/v1beta1", "authentication": {"x509": {"clientCAFile": "/etc/kubernetes/ca.crt"}}}}`))
 				cmKey = types.NamespacedName{
 					Name:      getKubeletCMNameForScan(compliancescaninstance, nodeinstance2),
-					Namespace: compliancescaninstance.Namespace,
+					Namespace: common.GetComplianceOperatorNamespace(),
 				}
 				err = reconciler.Client.Get(context.TODO(), cmKey, cm)
 				Expect(err).To(BeNil())

@@ -11,10 +11,28 @@ Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Honor cluster TLS named-group preferences for result, webhook, and metrics
   servers when strict TLS adherence is required ([ROX-37736](https://redhat.atlassian.net/browse/ROX-37736)).
+- In SingleNamespace and MultiNamespace installs, the resources of a watched
+  namespace other than the operator's own may only change the cluster when the
+  namespace is listed in the new `AUTHORIZED_NAMESPACES` environment variable.
+  In the other namespaces, the operator neither applies nor removes
+  remediations, nor runs suites that apply them automatically, and scans only
+  run content of a ProfileBundle in the operator namespace, without
+  TailoredProfiles or CEL. Installs that rely on remediations or tailoring in
+  those namespaces need to set the variable before upgrading. See [the
+  installation guide](doc/install.md#watching-other-namespaces).
 
 ### Fixes
 
--
+- A suite only acts on the scans and remediations of its own namespace, and
+  scans and remediations only use the check results of their own namespace.
+- Remediations are only created from the results of scans of their own
+  namespace, and scans outside the operator namespace no longer share their
+  environment ConfigMap with a scan of the same name.
+- A new scan run no longer reuses the environment or result ConfigMaps that an
+  earlier scan of the same name left.
+- Node scans in watched namespaces other than the operator's no longer wait
+  forever for the kubelet configuration ConfigMap.
+- A ProfileBundle's status only depends on its own parser pods.
 
 ### Internal Changes
 

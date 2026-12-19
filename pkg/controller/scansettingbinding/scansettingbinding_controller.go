@@ -836,6 +836,9 @@ func getUnstructured(r *ReconcileScanSettingBinding, instance *compliancev1alpha
 			logger.Error(parseErr, "error parsing API group/version", "apiGroup", apiGroup)
 			return nil, parseErr
 		}
+		if gv.Group != compliancev1alpha1.SchemeGroupVersion.Group {
+			return nil, fmt.Errorf("unsupported kind %s of %s", kind, apiGroup)
+		}
 		o := &unstructured.Unstructured{}
 		o.SetGroupVersionKind(schema.GroupVersionKind{
 			Group:   gv.Group,
