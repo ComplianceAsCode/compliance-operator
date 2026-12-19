@@ -14,7 +14,7 @@ import (
 
 // Konflux pull specs used across multiple functions
 var (
-	konfluxOperatorPullSpec = "quay.io/redhat-user-workloads/ocp-isc-tenant/compliance-operator-release@sha256:e03ce641bba0cff381e8b8c3b15481b8f4284ac7f22ebf044dbbbf9a31ffcdd4"
+	konfluxOperatorPullSpec = "quay.io/redhat-user-workloads/ocp-isc-tenant/compliance-operator-release@sha256:9fec5983c5a5afd4afa2f9e65d4c6a7a2b9584ceefc502c246572c35431b92ab"
 
 	konfluxContentPullSpec = "quay.io/redhat-user-workloads/ocp-isc-tenant/compliance-operator-content-release@sha256:13e6a89e2255eb2d2394565c890e9954c64e81c4d024c1f271a2ad5c753a9e18"
 
