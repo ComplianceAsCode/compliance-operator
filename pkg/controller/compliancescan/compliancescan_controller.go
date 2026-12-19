@@ -299,7 +299,8 @@ func (r *ReconcileComplianceScan) validate(instance *compv1alpha1.ComplianceScan
 		return false, nil
 	}
 
-	if !common.IsNamespaceAuthorized(instance.Namespace) {
+	// A finished scan starts nothing, and its next run goes through PENDING.
+	if instance.Status.Phase != compv1alpha1.PhaseDone && !common.IsNamespaceAuthorized(instance.Namespace) {
 		reason, err := r.unauthorizedScanReason(instance)
 		if err != nil {
 			return false, err
@@ -345,17 +346,24 @@ func (r *ReconcileComplianceScan) unauthorizedScanReason(scan *compv1alpha1.Comp
 }
 
 // refuseScan ends a scan with an error, without running it. It deletes the
-// pods that the scan started before it was refused, e.g. before an upgrade.
+// pods that the scan started before it was refused, e.g. before an upgrade,
+// and drops a rerun request, which the refusal answers.
 func (r *ReconcileComplianceScan) refuseScan(scan *compv1alpha1.ComplianceScan, reason string, logger logr.Logger) error {
-	if scan.Status.Phase == compv1alpha1.PhaseDone && scan.Status.ErrorMessage == reason {
-		return nil
-	}
 	logger.Info("Refusing the scan", "reason", reason)
 	if err := r.deletePodsOfScan(scan); err != nil {
 		return err
 	}
-	r.Recorder.Event(scan, corev1.EventTypeWarning, "ScanNotAuthorized", reason)
 	scanCopy := scan.DeepCopy()
+	// A finished scan that still asked for a rerun would go back to PENDING.
+	if scan.NeedsRescan() || scan.NeedsTimeoutRescan() {
+		delete(scanCopy.Annotations, compv1alpha1.ComplianceCheckCountAnnotation)
+		delete(scanCopy.Annotations, compv1alpha1.ComplianceScanRescanAnnotation)
+		delete(scanCopy.Annotations, compv1alpha1.ComplianceScanTimeoutAnnotation)
+		if err := r.Client.Update(context.TODO(), scanCopy); err != nil {
+			return err
+		}
+	}
+	r.Recorder.Event(scan, corev1.EventTypeWarning, "ScanNotAuthorized", reason)
 	scanCopy.Status.Phase = compv1alpha1.PhaseDone
 	scanCopy.Status.Result = compv1alpha1.ResultError
 	scanCopy.Status.ErrorMessage = reason
@@ -566,6 +574,7 @@ func (r *ReconcileComplianceScan) phasePendingHandler(instance *compv1alpha1.Com
 	instance.Status.Result = compv1alpha1.ResultNotAvailable
 	instance.Status.StartTimestamp = &metav1.Time{Time: time.Now()}
 	instance.Status.EndTimestamp = nil
+	instance.Status.ErrorMessage = ""
 	err = r.Client.Status().Update(context.TODO(), instance)
 	if err != nil {
 		logger.Error(err, "Cannot update the status")
