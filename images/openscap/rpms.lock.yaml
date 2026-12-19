@@ -11,20 +11,20 @@ arches:
     name: libxslt
     evr: 1.1.34-16.el9
     sourcerpm: libxslt-1.1.34-16.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/appstream/os/Packages/o/openscap-1.3.14-1.el9_8.aarch64.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/appstream/os/Packages/o/openscap-1.3.16-1.el9_9.aarch64.rpm
     repoid: rhel-9-for-aarch64-appstream-rpms
-    size: 2129342
-    checksum: sha256:90dd623ce6ba147d973f1cc1154c43d040efc9a41b2f96f9c3260e9795133c31
+    size: 2134871
+    checksum: sha256:72112380942b25521b98bd09908f6721cba870c52a1069d7d35809afe785a5fe
     name: openscap
-    evr: 1:1.3.14-1.el9_8
-    sourcerpm: openscap-1.3.14-1.el9_8.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/appstream/os/Packages/o/openscap-scanner-1.3.14-1.el9_8.aarch64.rpm
+    evr: 1:1.3.16-1.el9_9
+    sourcerpm: openscap-1.3.16-1.el9_9.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/appstream/os/Packages/o/openscap-scanner-1.3.16-1.el9_9.aarch64.rpm
     repoid: rhel-9-for-aarch64-appstream-rpms
-    size: 64719
-    checksum: sha256:7b83deeb32c5693aeeacc8ca65618cab899e1b1511ce95f957017fad2f78012c
+    size: 64774
+    checksum: sha256:00274d3d9cf9225d98131fd227ec53c6e06cad03b6b62cc4c26b4896cacb55a7
     name: openscap-scanner
-    evr: 1:1.3.14-1.el9_8
-    sourcerpm: openscap-1.3.14-1.el9_8.src.rpm
+    evr: 1:1.3.16-1.el9_9
+    sourcerpm: openscap-1.3.16-1.el9_9.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/appstream/os/Packages/x/xmlsec1-1.2.29-13.el9.aarch64.rpm
     repoid: rhel-9-for-aarch64-appstream-rpms
     size: 186448
@@ -60,13 +60,13 @@ arches:
     name: cracklib-dicts
     evr: 2.9.6-28.el9
     sourcerpm: cracklib-2.9.6-28.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/os/Packages/d/dbus-1.12.20-10.el9.aarch64.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/os/Packages/d/dbus-1.12.20-10.el9_9.1.aarch64.rpm
     repoid: rhel-9-for-aarch64-baseos-rpms
-    size: 10209
-    checksum: sha256:0907ce36d57147a3e2910bd43ad86d89d1b14137ec4060d5c03c90fdf7143e0d
+    size: 10393
+    checksum: sha256:5d4f0ca26313448cbc7ea678c4d332b947ac1bc73650ae522feb843694f965bc
     name: dbus
-    evr: 1:1.12.20-10.el9
-    sourcerpm: dbus-1.12.20-10.el9.src.rpm
+    evr: 1:1.12.20-10.el9_9.1
+    sourcerpm: dbus-1.12.20-10.el9_9.1.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/os/Packages/d/dbus-broker-28-10.el9_9.aarch64.rpm
     repoid: rhel-9-for-aarch64-baseos-rpms
     size: 174836
@@ -74,27 +74,27 @@ arches:
     name: dbus-broker
     evr: 28-10.el9_9
     sourcerpm: dbus-broker-28-10.el9_9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/os/Packages/d/dbus-common-1.12.20-10.el9.noarch.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/os/Packages/d/dbus-common-1.12.20-10.el9_9.1.noarch.rpm
     repoid: rhel-9-for-aarch64-baseos-rpms
-    size: 20733
-    checksum: sha256:c6199e3eeb6b47fe19451386e9e79fdc86aa482e85171aa10eac5e4b4dfcffda
+    size: 20935
+    checksum: sha256:fecf9b9706f4083b98545a0419d2d7b10b8bddf3df64f9a652a5781cf353b0f8
     name: dbus-common
-    evr: 1:1.12.20-10.el9
-    sourcerpm: dbus-1.12.20-10.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/os/Packages/d/dbus-libs-1.12.20-10.el9.aarch64.rpm
+    evr: 1:1.12.20-10.el9_9.1
+    sourcerpm: dbus-1.12.20-10.el9_9.1.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/os/Packages/d/dbus-libs-1.12.20-10.el9_9.1.aarch64.rpm
     repoid: rhel-9-for-aarch64-baseos-rpms
-    size: 158539
-    checksum: sha256:3c2c8d84097fadde6c2ac36cdfc0fe2f4b2666ba64ead393d60b917c3bad8445
+    size: 158906
+    checksum: sha256:dd0cd4ca4e1c6bec8abe088f3a08d086feef483256d54a43d228ce48aca2a9ff
     name: dbus-libs
-    evr: 1:1.12.20-10.el9
-    sourcerpm: dbus-1.12.20-10.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/os/Packages/e/expat-2.5.0-9.el9_9.8.aarch64.rpm
+    evr: 1:1.12.20-10.el9_9.1
+    sourcerpm: dbus-1.12.20-10.el9_9.1.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/os/Packages/e/expat-2.5.0-9.el9_9.11.aarch64.rpm
     repoid: rhel-9-for-aarch64-baseos-rpms
-    size: 128203
-    checksum: sha256:ff89a9d273790ed3623a3bc45484d819665503023df1157eb1a3e2bb0f7c1897
+    size: 128797
+    checksum: sha256:b3eaf20e13fe2dbc0b50fa2905e47ae43b99f2b346703daea86f1a5e2dcb0071
     name: expat
-    evr: 2.5.0-9.el9_9.8
-    sourcerpm: expat-2.5.0-9.el9_9.8.src.rpm
+    evr: 2.5.0-9.el9_9.11
+    sourcerpm: expat-2.5.0-9.el9_9.11.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/os/Packages/g/gzip-1.12-2.el9_8.aarch64.rpm
     repoid: rhel-9-for-aarch64-baseos-rpms
     size: 171305
@@ -151,13 +151,13 @@ arches:
     name: libutempter
     evr: 1.2.1-6.el9
     sourcerpm: libutempter-1.2.1-6.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/os/Packages/o/openssl-3.5.9-1.el9_9.aarch64.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/os/Packages/o/openssl-3.5.10-1.el9_9.aarch64.rpm
     repoid: rhel-9-for-aarch64-baseos-rpms
-    size: 1551155
-    checksum: sha256:fb85c1ec1de5fcc460108a6e40b8f5485bff1f32e295e4e72e0a52b0a2844f71
+    size: 1553315
+    checksum: sha256:7f5d4a2e3b8d91698625f617d8d49d69e2fb18b8656ad02c712509af03833d5f
     name: openssl
-    evr: 1:3.5.9-1.el9_9
-    sourcerpm: openssl-3.5.9-1.el9_9.src.rpm
+    evr: 1:3.5.10-1.el9_9
+    sourcerpm: openssl-3.5.10-1.el9_9.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/os/Packages/p/pam-1.5.1-29.el9.aarch64.rpm
     repoid: rhel-9-for-aarch64-baseos-rpms
     size: 643121
@@ -214,12 +214,12 @@ arches:
     checksum: sha256:b28fc8b66c181f84b0a434433313d6c2d885622b60639cd5d41a726c09dcf715
     name: libxslt
     evr: 1.1.34-16.el9
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/appstream/source/SRPMS/Packages/o/openscap-1.3.14-1.el9_8.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/appstream/source/SRPMS/Packages/o/openscap-1.3.16-1.el9_9.src.rpm
     repoid: rhel-9-for-aarch64-appstream-source-rpms
-    size: 13993305
-    checksum: sha256:850491a67daa1831f0364154c4282876c32e3d1216c4e3be3e6ca547086263de
+    size: 14161868
+    checksum: sha256:d68f030c94878f78a06e349c4d59d2aa0646495e01b3d2c876ce07a15e2e7f59
     name: openscap
-    evr: 1:1.3.14-1.el9_8
+    evr: 1:1.3.16-1.el9_9
   - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/appstream/source/SRPMS/Packages/x/xmlsec1-1.2.29-13.el9.src.rpm
     repoid: rhel-9-for-aarch64-appstream-source-rpms
     size: 2000140
@@ -238,24 +238,24 @@ arches:
     checksum: sha256:4708420bdde578448be8c06a6b608635743682f6370d7d45d7cae46842529fa0
     name: cracklib
     evr: 2.9.6-28.el9
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/source/SRPMS/Packages/d/dbus-1.12.20-10.el9.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/source/SRPMS/Packages/d/dbus-1.12.20-10.el9_9.1.src.rpm
     repoid: rhel-9-for-aarch64-baseos-source-rpms
-    size: 2150610
-    checksum: sha256:d88039380a8ddb931ee40f6e4465e77265c6b6ad9c9bd2a6d5cee23778a24313
+    size: 2153827
+    checksum: sha256:777f8dd415f81703f8ddcea307ade7a013e7207d40f300747110adf2afa3a038
     name: dbus
-    evr: 1:1.12.20-10.el9
+    evr: 1:1.12.20-10.el9_9.1
   - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/source/SRPMS/Packages/d/dbus-broker-28-10.el9_9.src.rpm
     repoid: rhel-9-for-aarch64-baseos-source-rpms
     size: 259162
     checksum: sha256:b8f84fce832cc69fa028a8b57af8d5598447f612262b418799714e1ef20dc0eb
     name: dbus-broker
     evr: 28-10.el9_9
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/source/SRPMS/Packages/e/expat-2.5.0-9.el9_9.8.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/source/SRPMS/Packages/e/expat-2.5.0-9.el9_9.11.src.rpm
     repoid: rhel-9-for-aarch64-baseos-source-rpms
-    size: 8431764
-    checksum: sha256:eab744300e98369808dc49c509237234da7ded9273e806b2bd29fb7a4f316b0b
+    size: 8435535
+    checksum: sha256:29dcf6adfab720e9112d4dff75459c7e39a92bada416f72b4920fa6d05471b8c
     name: expat
-    evr: 2.5.0-9.el9_9.8
+    evr: 2.5.0-9.el9_9.11
   - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/source/SRPMS/Packages/g/gzip-1.12-2.el9_8.src.rpm
     repoid: rhel-9-for-aarch64-baseos-source-rpms
     size: 859023
@@ -298,12 +298,12 @@ arches:
     checksum: sha256:e48843d2734fefad084a86165860ea9575bdc53f63bb5845d8807ce9ccb4f914
     name: libutempter
     evr: 1.2.1-6.el9
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/source/SRPMS/Packages/o/openssl-3.5.9-1.el9_9.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/source/SRPMS/Packages/o/openssl-3.5.10-1.el9_9.src.rpm
     repoid: rhel-9-for-aarch64-baseos-source-rpms
-    size: 54059665
-    checksum: sha256:260f03b85c0f0b1169b4a5ac67afe7a8b1537ef9f3153ffc637d498a56a9ef6a
+    size: 54205691
+    checksum: sha256:b998618b7537c534c7cbb97c71c85307f09733052f1246b07c422ec2be673bc4
     name: openssl
-    evr: 1:3.5.9-1.el9_9
+    evr: 1:3.5.10-1.el9_9
   - url: https://cdn.redhat.com/content/dist/rhel9/9/aarch64/baseos/source/SRPMS/Packages/p/pam-1.5.1-29.el9.src.rpm
     repoid: rhel-9-for-aarch64-baseos-source-rpms
     size: 1143418
@@ -338,20 +338,20 @@ arches:
     name: libxslt
     evr: 1.1.34-16.el9
     sourcerpm: libxslt-1.1.34-16.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/appstream/os/Packages/o/openscap-1.3.14-1.el9_8.ppc64le.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/appstream/os/Packages/o/openscap-1.3.16-1.el9_9.ppc64le.rpm
     repoid: rhel-9-for-ppc64le-appstream-rpms
-    size: 2215757
-    checksum: sha256:b1a4f36c0f95d24747477821da175cee054a334c3453071db7dbefc3d6181768
+    size: 2212292
+    checksum: sha256:1650a42bbced0fff46f68693d2d91ee0449b8b0d352c193638335f7e26e19997
     name: openscap
-    evr: 1:1.3.14-1.el9_8
-    sourcerpm: openscap-1.3.14-1.el9_8.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/appstream/os/Packages/o/openscap-scanner-1.3.14-1.el9_8.ppc64le.rpm
+    evr: 1:1.3.16-1.el9_9
+    sourcerpm: openscap-1.3.16-1.el9_9.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/appstream/os/Packages/o/openscap-scanner-1.3.16-1.el9_9.ppc64le.rpm
     repoid: rhel-9-for-ppc64le-appstream-rpms
-    size: 67497
-    checksum: sha256:b06edfb3a6a7a3260e8c3220f92e2608a1283d81c29ba38fc41c26ba8e59285c
+    size: 67534
+    checksum: sha256:b519a7d80a905cbc6e2d781abc5774487dc9cc6883a53cbe502fd220ffbc397a
     name: openscap-scanner
-    evr: 1:1.3.14-1.el9_8
-    sourcerpm: openscap-1.3.14-1.el9_8.src.rpm
+    evr: 1:1.3.16-1.el9_9
+    sourcerpm: openscap-1.3.16-1.el9_9.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/appstream/os/Packages/x/xmlsec1-1.2.29-13.el9.ppc64le.rpm
     repoid: rhel-9-for-ppc64le-appstream-rpms
     size: 194901
@@ -387,13 +387,13 @@ arches:
     name: cracklib-dicts
     evr: 2.9.6-28.el9
     sourcerpm: cracklib-2.9.6-28.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/os/Packages/d/dbus-1.12.20-10.el9.ppc64le.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/os/Packages/d/dbus-1.12.20-10.el9_9.1.ppc64le.rpm
     repoid: rhel-9-for-ppc64le-baseos-rpms
-    size: 10237
-    checksum: sha256:41407f472ade6dd511878d4def857a550ac20d8d0b9d2d7128cc4f82dbc2f0b3
+    size: 10421
+    checksum: sha256:e5b27cb9f2fd4d7237703e70b206eab815d78a6bf906e26a07a34dfddd857aef
     name: dbus
-    evr: 1:1.12.20-10.el9
-    sourcerpm: dbus-1.12.20-10.el9.src.rpm
+    evr: 1:1.12.20-10.el9_9.1
+    sourcerpm: dbus-1.12.20-10.el9_9.1.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/os/Packages/d/dbus-broker-28-10.el9_9.ppc64le.rpm
     repoid: rhel-9-for-ppc64le-baseos-rpms
     size: 193275
@@ -401,27 +401,27 @@ arches:
     name: dbus-broker
     evr: 28-10.el9_9
     sourcerpm: dbus-broker-28-10.el9_9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/os/Packages/d/dbus-common-1.12.20-10.el9.noarch.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/os/Packages/d/dbus-common-1.12.20-10.el9_9.1.noarch.rpm
     repoid: rhel-9-for-ppc64le-baseos-rpms
-    size: 20733
-    checksum: sha256:c6199e3eeb6b47fe19451386e9e79fdc86aa482e85171aa10eac5e4b4dfcffda
+    size: 20935
+    checksum: sha256:fecf9b9706f4083b98545a0419d2d7b10b8bddf3df64f9a652a5781cf353b0f8
     name: dbus-common
-    evr: 1:1.12.20-10.el9
-    sourcerpm: dbus-1.12.20-10.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/os/Packages/d/dbus-libs-1.12.20-10.el9.ppc64le.rpm
+    evr: 1:1.12.20-10.el9_9.1
+    sourcerpm: dbus-1.12.20-10.el9_9.1.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/os/Packages/d/dbus-libs-1.12.20-10.el9_9.1.ppc64le.rpm
     repoid: rhel-9-for-ppc64le-baseos-rpms
-    size: 179212
-    checksum: sha256:c3b3e229a381b92829282d0697133f09f106e7b443c5c54dbde53ec946f7187a
+    size: 179594
+    checksum: sha256:02e010a232425b3b0c910747c4c19392ba801368385bbed1bce85288d2a23d47
     name: dbus-libs
-    evr: 1:1.12.20-10.el9
-    sourcerpm: dbus-1.12.20-10.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/os/Packages/e/expat-2.5.0-9.el9_9.8.ppc64le.rpm
+    evr: 1:1.12.20-10.el9_9.1
+    sourcerpm: dbus-1.12.20-10.el9_9.1.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/os/Packages/e/expat-2.5.0-9.el9_9.11.ppc64le.rpm
     repoid: rhel-9-for-ppc64le-baseos-rpms
-    size: 141630
-    checksum: sha256:b1df83db6dea87d184fbe0a066f50d8fe507371544312cb5f10677bdcddbbbfe
+    size: 142151
+    checksum: sha256:6a63822e1bed9bf61fa8259a3c946e8b217972a2982b11f670f891be57be4f7e
     name: expat
-    evr: 2.5.0-9.el9_9.8
-    sourcerpm: expat-2.5.0-9.el9_9.8.src.rpm
+    evr: 2.5.0-9.el9_9.11
+    sourcerpm: expat-2.5.0-9.el9_9.11.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/os/Packages/g/gzip-1.12-2.el9_8.ppc64le.rpm
     repoid: rhel-9-for-ppc64le-baseos-rpms
     size: 176201
@@ -485,13 +485,13 @@ arches:
     name: libutempter
     evr: 1.2.1-6.el9
     sourcerpm: libutempter-1.2.1-6.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/os/Packages/o/openssl-3.5.9-1.el9_9.ppc64le.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/os/Packages/o/openssl-3.5.10-1.el9_9.ppc64le.rpm
     repoid: rhel-9-for-ppc64le-baseos-rpms
-    size: 1576403
-    checksum: sha256:1e7b56b96a22f8ad37414f6a1f8791fcd79827ffc44e9b3ff59c07b525716fd3
+    size: 1579692
+    checksum: sha256:98cf73733f335541da335751e4a63b0fc2fe9b371add8f2642686b95e90a6754
     name: openssl
-    evr: 1:3.5.9-1.el9_9
-    sourcerpm: openssl-3.5.9-1.el9_9.src.rpm
+    evr: 1:3.5.10-1.el9_9
+    sourcerpm: openssl-3.5.10-1.el9_9.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/os/Packages/p/pam-1.5.1-29.el9.ppc64le.rpm
     repoid: rhel-9-for-ppc64le-baseos-rpms
     size: 684114
@@ -548,12 +548,12 @@ arches:
     checksum: sha256:b28fc8b66c181f84b0a434433313d6c2d885622b60639cd5d41a726c09dcf715
     name: libxslt
     evr: 1.1.34-16.el9
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/appstream/source/SRPMS/Packages/o/openscap-1.3.14-1.el9_8.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/appstream/source/SRPMS/Packages/o/openscap-1.3.16-1.el9_9.src.rpm
     repoid: rhel-9-for-ppc64le-appstream-source-rpms
-    size: 13993305
-    checksum: sha256:850491a67daa1831f0364154c4282876c32e3d1216c4e3be3e6ca547086263de
+    size: 14161868
+    checksum: sha256:d68f030c94878f78a06e349c4d59d2aa0646495e01b3d2c876ce07a15e2e7f59
     name: openscap
-    evr: 1:1.3.14-1.el9_8
+    evr: 1:1.3.16-1.el9_9
   - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/appstream/source/SRPMS/Packages/x/xmlsec1-1.2.29-13.el9.src.rpm
     repoid: rhel-9-for-ppc64le-appstream-source-rpms
     size: 2000140
@@ -572,24 +572,24 @@ arches:
     checksum: sha256:4708420bdde578448be8c06a6b608635743682f6370d7d45d7cae46842529fa0
     name: cracklib
     evr: 2.9.6-28.el9
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/source/SRPMS/Packages/d/dbus-1.12.20-10.el9.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/source/SRPMS/Packages/d/dbus-1.12.20-10.el9_9.1.src.rpm
     repoid: rhel-9-for-ppc64le-baseos-source-rpms
-    size: 2150610
-    checksum: sha256:d88039380a8ddb931ee40f6e4465e77265c6b6ad9c9bd2a6d5cee23778a24313
+    size: 2153827
+    checksum: sha256:777f8dd415f81703f8ddcea307ade7a013e7207d40f300747110adf2afa3a038
     name: dbus
-    evr: 1:1.12.20-10.el9
+    evr: 1:1.12.20-10.el9_9.1
   - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/source/SRPMS/Packages/d/dbus-broker-28-10.el9_9.src.rpm
     repoid: rhel-9-for-ppc64le-baseos-source-rpms
     size: 259162
     checksum: sha256:b8f84fce832cc69fa028a8b57af8d5598447f612262b418799714e1ef20dc0eb
     name: dbus-broker
     evr: 28-10.el9_9
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/source/SRPMS/Packages/e/expat-2.5.0-9.el9_9.8.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/source/SRPMS/Packages/e/expat-2.5.0-9.el9_9.11.src.rpm
     repoid: rhel-9-for-ppc64le-baseos-source-rpms
-    size: 8431764
-    checksum: sha256:eab744300e98369808dc49c509237234da7ded9273e806b2bd29fb7a4f316b0b
+    size: 8435535
+    checksum: sha256:29dcf6adfab720e9112d4dff75459c7e39a92bada416f72b4920fa6d05471b8c
     name: expat
-    evr: 2.5.0-9.el9_9.8
+    evr: 2.5.0-9.el9_9.11
   - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/source/SRPMS/Packages/g/gzip-1.12-2.el9_8.src.rpm
     repoid: rhel-9-for-ppc64le-baseos-source-rpms
     size: 859023
@@ -638,12 +638,12 @@ arches:
     checksum: sha256:e48843d2734fefad084a86165860ea9575bdc53f63bb5845d8807ce9ccb4f914
     name: libutempter
     evr: 1.2.1-6.el9
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/source/SRPMS/Packages/o/openssl-3.5.9-1.el9_9.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/source/SRPMS/Packages/o/openssl-3.5.10-1.el9_9.src.rpm
     repoid: rhel-9-for-ppc64le-baseos-source-rpms
-    size: 54059665
-    checksum: sha256:260f03b85c0f0b1169b4a5ac67afe7a8b1537ef9f3153ffc637d498a56a9ef6a
+    size: 54205691
+    checksum: sha256:b998618b7537c534c7cbb97c71c85307f09733052f1246b07c422ec2be673bc4
     name: openssl
-    evr: 1:3.5.9-1.el9_9
+    evr: 1:3.5.10-1.el9_9
   - url: https://cdn.redhat.com/content/dist/rhel9/9/ppc64le/baseos/source/SRPMS/Packages/p/pam-1.5.1-29.el9.src.rpm
     repoid: rhel-9-for-ppc64le-baseos-source-rpms
     size: 1143418
@@ -678,20 +678,20 @@ arches:
     name: libxslt
     evr: 1.1.34-16.el9
     sourcerpm: libxslt-1.1.34-16.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/appstream/os/Packages/o/openscap-1.3.14-1.el9_8.s390x.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/appstream/os/Packages/o/openscap-1.3.16-1.el9_9.s390x.rpm
     repoid: rhel-9-for-s390x-appstream-rpms
-    size: 2126578
-    checksum: sha256:3458f3594a0cfa8fd5bbb577b4ce493a5fa30ff2bd7543bdce3b219ea61587da
+    size: 2130924
+    checksum: sha256:83ed6e7fdd8d5016427be99b23921f28a36f86482c4ca19a4bdf03e763522e5a
     name: openscap
-    evr: 1:1.3.14-1.el9_8
-    sourcerpm: openscap-1.3.14-1.el9_8.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/appstream/os/Packages/o/openscap-scanner-1.3.14-1.el9_8.s390x.rpm
+    evr: 1:1.3.16-1.el9_9
+    sourcerpm: openscap-1.3.16-1.el9_9.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/appstream/os/Packages/o/openscap-scanner-1.3.16-1.el9_9.s390x.rpm
     repoid: rhel-9-for-s390x-appstream-rpms
-    size: 63325
-    checksum: sha256:4bfc367c12a2649ff8983a08374319a39946c6e513471cac9216d678a940546f
+    size: 63389
+    checksum: sha256:38481103f09ccc96ca3beff1fd2920f8303bf122ac12d579163c0e149ae03265
     name: openscap-scanner
-    evr: 1:1.3.14-1.el9_8
-    sourcerpm: openscap-1.3.14-1.el9_8.src.rpm
+    evr: 1:1.3.16-1.el9_9
+    sourcerpm: openscap-1.3.16-1.el9_9.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/appstream/os/Packages/x/xmlsec1-1.2.29-13.el9.s390x.rpm
     repoid: rhel-9-for-s390x-appstream-rpms
     size: 182822
@@ -727,13 +727,13 @@ arches:
     name: cracklib-dicts
     evr: 2.9.6-28.el9
     sourcerpm: cracklib-2.9.6-28.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/os/Packages/d/dbus-1.12.20-10.el9.s390x.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/os/Packages/d/dbus-1.12.20-10.el9_9.1.s390x.rpm
     repoid: rhel-9-for-s390x-baseos-rpms
-    size: 10229
-    checksum: sha256:2eef8fee30444822a4e50f7441541a0705b2297da39001f72f4d21a57ec50fa0
+    size: 10413
+    checksum: sha256:5f90447e6cce037aa5cb6b5220e5408f4c141b9f771b6bbccee0b665421ad00d
     name: dbus
-    evr: 1:1.12.20-10.el9
-    sourcerpm: dbus-1.12.20-10.el9.src.rpm
+    evr: 1:1.12.20-10.el9_9.1
+    sourcerpm: dbus-1.12.20-10.el9_9.1.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/os/Packages/d/dbus-broker-28-10.el9_9.s390x.rpm
     repoid: rhel-9-for-s390x-baseos-rpms
     size: 170737
@@ -741,27 +741,27 @@ arches:
     name: dbus-broker
     evr: 28-10.el9_9
     sourcerpm: dbus-broker-28-10.el9_9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/os/Packages/d/dbus-common-1.12.20-10.el9.noarch.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/os/Packages/d/dbus-common-1.12.20-10.el9_9.1.noarch.rpm
     repoid: rhel-9-for-s390x-baseos-rpms
-    size: 20733
-    checksum: sha256:c6199e3eeb6b47fe19451386e9e79fdc86aa482e85171aa10eac5e4b4dfcffda
+    size: 20935
+    checksum: sha256:fecf9b9706f4083b98545a0419d2d7b10b8bddf3df64f9a652a5781cf353b0f8
     name: dbus-common
-    evr: 1:1.12.20-10.el9
-    sourcerpm: dbus-1.12.20-10.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/os/Packages/d/dbus-libs-1.12.20-10.el9.s390x.rpm
+    evr: 1:1.12.20-10.el9_9.1
+    sourcerpm: dbus-1.12.20-10.el9_9.1.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/os/Packages/d/dbus-libs-1.12.20-10.el9_9.1.s390x.rpm
     repoid: rhel-9-for-s390x-baseos-rpms
-    size: 156581
-    checksum: sha256:6776dfc76cbac721c3bee2bd0db554c39f649025f2efc253a93906dc53ec9d61
+    size: 156928
+    checksum: sha256:7c717c22b2ef5245f3d4eb96f8032a45e8c1a828d76c53adaa3e4448ac30a617
     name: dbus-libs
-    evr: 1:1.12.20-10.el9
-    sourcerpm: dbus-1.12.20-10.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/os/Packages/e/expat-2.5.0-9.el9_9.8.s390x.rpm
+    evr: 1:1.12.20-10.el9_9.1
+    sourcerpm: dbus-1.12.20-10.el9_9.1.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/os/Packages/e/expat-2.5.0-9.el9_9.11.s390x.rpm
     repoid: rhel-9-for-s390x-baseos-rpms
-    size: 129904
-    checksum: sha256:5e89ea1adff6edd438af9c0132480b7ff2f0406c1497a5d1d32f6f714e045677
+    size: 130433
+    checksum: sha256:4c50cdaca50ff0dafbdea64b3b085b31483b0ac636841c04c28461e4764caa7a
     name: expat
-    evr: 2.5.0-9.el9_9.8
-    sourcerpm: expat-2.5.0-9.el9_9.8.src.rpm
+    evr: 2.5.0-9.el9_9.11
+    sourcerpm: expat-2.5.0-9.el9_9.11.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/os/Packages/g/gzip-1.12-2.el9_8.s390x.rpm
     repoid: rhel-9-for-s390x-baseos-rpms
     size: 174286
@@ -818,13 +818,13 @@ arches:
     name: libutempter
     evr: 1.2.1-6.el9
     sourcerpm: libutempter-1.2.1-6.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/os/Packages/o/openssl-3.5.9-1.el9_9.s390x.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/os/Packages/o/openssl-3.5.10-1.el9_9.s390x.rpm
     repoid: rhel-9-for-s390x-baseos-rpms
-    size: 1558874
-    checksum: sha256:5ecc89183e0ef08250adb0de1edf489a129a2f1333cc46693f213e829b61c171
+    size: 1562176
+    checksum: sha256:b049a76bb7125e0e6ad15ee8b7245405a88e8277e53e4cdaa6f94975370dac43
     name: openssl
-    evr: 1:3.5.9-1.el9_9
-    sourcerpm: openssl-3.5.9-1.el9_9.src.rpm
+    evr: 1:3.5.10-1.el9_9
+    sourcerpm: openssl-3.5.10-1.el9_9.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/os/Packages/p/pam-1.5.1-29.el9.s390x.rpm
     repoid: rhel-9-for-s390x-baseos-rpms
     size: 635651
@@ -881,12 +881,12 @@ arches:
     checksum: sha256:b28fc8b66c181f84b0a434433313d6c2d885622b60639cd5d41a726c09dcf715
     name: libxslt
     evr: 1.1.34-16.el9
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/appstream/source/SRPMS/Packages/o/openscap-1.3.14-1.el9_8.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/appstream/source/SRPMS/Packages/o/openscap-1.3.16-1.el9_9.src.rpm
     repoid: rhel-9-for-s390x-appstream-source-rpms
-    size: 13993305
-    checksum: sha256:850491a67daa1831f0364154c4282876c32e3d1216c4e3be3e6ca547086263de
+    size: 14161868
+    checksum: sha256:d68f030c94878f78a06e349c4d59d2aa0646495e01b3d2c876ce07a15e2e7f59
     name: openscap
-    evr: 1:1.3.14-1.el9_8
+    evr: 1:1.3.16-1.el9_9
   - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/appstream/source/SRPMS/Packages/x/xmlsec1-1.2.29-13.el9.src.rpm
     repoid: rhel-9-for-s390x-appstream-source-rpms
     size: 2000140
@@ -905,24 +905,24 @@ arches:
     checksum: sha256:4708420bdde578448be8c06a6b608635743682f6370d7d45d7cae46842529fa0
     name: cracklib
     evr: 2.9.6-28.el9
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/source/SRPMS/Packages/d/dbus-1.12.20-10.el9.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/source/SRPMS/Packages/d/dbus-1.12.20-10.el9_9.1.src.rpm
     repoid: rhel-9-for-s390x-baseos-source-rpms
-    size: 2150610
-    checksum: sha256:d88039380a8ddb931ee40f6e4465e77265c6b6ad9c9bd2a6d5cee23778a24313
+    size: 2153827
+    checksum: sha256:777f8dd415f81703f8ddcea307ade7a013e7207d40f300747110adf2afa3a038
     name: dbus
-    evr: 1:1.12.20-10.el9
+    evr: 1:1.12.20-10.el9_9.1
   - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/source/SRPMS/Packages/d/dbus-broker-28-10.el9_9.src.rpm
     repoid: rhel-9-for-s390x-baseos-source-rpms
     size: 259162
     checksum: sha256:b8f84fce832cc69fa028a8b57af8d5598447f612262b418799714e1ef20dc0eb
     name: dbus-broker
     evr: 28-10.el9_9
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/source/SRPMS/Packages/e/expat-2.5.0-9.el9_9.8.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/source/SRPMS/Packages/e/expat-2.5.0-9.el9_9.11.src.rpm
     repoid: rhel-9-for-s390x-baseos-source-rpms
-    size: 8431764
-    checksum: sha256:eab744300e98369808dc49c509237234da7ded9273e806b2bd29fb7a4f316b0b
+    size: 8435535
+    checksum: sha256:29dcf6adfab720e9112d4dff75459c7e39a92bada416f72b4920fa6d05471b8c
     name: expat
-    evr: 2.5.0-9.el9_9.8
+    evr: 2.5.0-9.el9_9.11
   - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/source/SRPMS/Packages/g/gzip-1.12-2.el9_8.src.rpm
     repoid: rhel-9-for-s390x-baseos-source-rpms
     size: 859023
@@ -965,12 +965,12 @@ arches:
     checksum: sha256:e48843d2734fefad084a86165860ea9575bdc53f63bb5845d8807ce9ccb4f914
     name: libutempter
     evr: 1.2.1-6.el9
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/source/SRPMS/Packages/o/openssl-3.5.9-1.el9_9.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/source/SRPMS/Packages/o/openssl-3.5.10-1.el9_9.src.rpm
     repoid: rhel-9-for-s390x-baseos-source-rpms
-    size: 54059665
-    checksum: sha256:260f03b85c0f0b1169b4a5ac67afe7a8b1537ef9f3153ffc637d498a56a9ef6a
+    size: 54205691
+    checksum: sha256:b998618b7537c534c7cbb97c71c85307f09733052f1246b07c422ec2be673bc4
     name: openssl
-    evr: 1:3.5.9-1.el9_9
+    evr: 1:3.5.10-1.el9_9
   - url: https://cdn.redhat.com/content/dist/rhel9/9/s390x/baseos/source/SRPMS/Packages/p/pam-1.5.1-29.el9.src.rpm
     repoid: rhel-9-for-s390x-baseos-source-rpms
     size: 1143418
@@ -1005,20 +1005,20 @@ arches:
     name: libxslt
     evr: 1.1.34-16.el9
     sourcerpm: libxslt-1.1.34-16.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/appstream/os/Packages/o/openscap-1.3.14-1.el9_8.x86_64.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/appstream/os/Packages/o/openscap-1.3.16-1.el9_9.x86_64.rpm
     repoid: rhel-9-for-x86_64-appstream-rpms
-    size: 2163279
-    checksum: sha256:b8c196355ff8e9d5fb90f4fda509a81a226ef8bf368aa6bc0ca0a0431f97804e
+    size: 2159902
+    checksum: sha256:b479bac09aae4eb2e2384a7a91e283e5c6fec54a0574c0572b39943e46817823
     name: openscap
-    evr: 1:1.3.14-1.el9_8
-    sourcerpm: openscap-1.3.14-1.el9_8.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/appstream/os/Packages/o/openscap-scanner-1.3.14-1.el9_8.x86_64.rpm
+    evr: 1:1.3.16-1.el9_9
+    sourcerpm: openscap-1.3.16-1.el9_9.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/appstream/os/Packages/o/openscap-scanner-1.3.16-1.el9_9.x86_64.rpm
     repoid: rhel-9-for-x86_64-appstream-rpms
-    size: 65040
-    checksum: sha256:40e80709084f2a687f24151f17b5238a2471fe20a63610c22bd13019bf3f44d9
+    size: 65094
+    checksum: sha256:fd269bc92504142f3731be0a64cc160d3ef4320662f34ff8c317bf2a0257d227
     name: openscap-scanner
-    evr: 1:1.3.14-1.el9_8
-    sourcerpm: openscap-1.3.14-1.el9_8.src.rpm
+    evr: 1:1.3.16-1.el9_9
+    sourcerpm: openscap-1.3.16-1.el9_9.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/appstream/os/Packages/x/xmlsec1-1.2.29-13.el9.x86_64.rpm
     repoid: rhel-9-for-x86_64-appstream-rpms
     size: 196578
@@ -1054,13 +1054,13 @@ arches:
     name: cracklib-dicts
     evr: 2.9.6-28.el9
     sourcerpm: cracklib-2.9.6-28.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/os/Packages/d/dbus-1.12.20-10.el9.x86_64.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/os/Packages/d/dbus-1.12.20-10.el9_9.1.x86_64.rpm
     repoid: rhel-9-for-x86_64-baseos-rpms
-    size: 10257
-    checksum: sha256:584fa34628711bf582f75150da84435293db892f7a5d979606958a6b58bfec70
+    size: 10441
+    checksum: sha256:c560bd8e7f650f28c70d9871a71fa3f5713c89130f8f2d6c5ec41442681e97f0
     name: dbus
-    evr: 1:1.12.20-10.el9
-    sourcerpm: dbus-1.12.20-10.el9.src.rpm
+    evr: 1:1.12.20-10.el9_9.1
+    sourcerpm: dbus-1.12.20-10.el9_9.1.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/os/Packages/d/dbus-broker-28-10.el9_9.x86_64.rpm
     repoid: rhel-9-for-x86_64-baseos-rpms
     size: 180990
@@ -1068,27 +1068,27 @@ arches:
     name: dbus-broker
     evr: 28-10.el9_9
     sourcerpm: dbus-broker-28-10.el9_9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/os/Packages/d/dbus-common-1.12.20-10.el9.noarch.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/os/Packages/d/dbus-common-1.12.20-10.el9_9.1.noarch.rpm
     repoid: rhel-9-for-x86_64-baseos-rpms
-    size: 20733
-    checksum: sha256:c6199e3eeb6b47fe19451386e9e79fdc86aa482e85171aa10eac5e4b4dfcffda
+    size: 20935
+    checksum: sha256:fecf9b9706f4083b98545a0419d2d7b10b8bddf3df64f9a652a5781cf353b0f8
     name: dbus-common
-    evr: 1:1.12.20-10.el9
-    sourcerpm: dbus-1.12.20-10.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/os/Packages/d/dbus-libs-1.12.20-10.el9.x86_64.rpm
+    evr: 1:1.12.20-10.el9_9.1
+    sourcerpm: dbus-1.12.20-10.el9_9.1.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/os/Packages/d/dbus-libs-1.12.20-10.el9_9.1.x86_64.rpm
     repoid: rhel-9-for-x86_64-baseos-rpms
-    size: 160363
-    checksum: sha256:bc86429f95b3fd342739b10fd75b51a821695dccd09df7c3cddb36fd0cc2106f
+    size: 161371
+    checksum: sha256:78f3be0e927aa003b4571aab6d90663a2222bf42155e1ad226b24b40b179d34f
     name: dbus-libs
-    evr: 1:1.12.20-10.el9
-    sourcerpm: dbus-1.12.20-10.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/os/Packages/e/expat-2.5.0-9.el9_9.8.x86_64.rpm
+    evr: 1:1.12.20-10.el9_9.1
+    sourcerpm: dbus-1.12.20-10.el9_9.1.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/os/Packages/e/expat-2.5.0-9.el9_9.11.x86_64.rpm
     repoid: rhel-9-for-x86_64-baseos-rpms
-    size: 132507
-    checksum: sha256:86b667aa4d1254fe4fbc0dd2febadba3e020f40e5c460d3245c606397eedcbfe
+    size: 133111
+    checksum: sha256:e3e3460ef658d0d867275ffd2a1a7d1f886bb8d92ce769a0f755410d0628f800
     name: expat
-    evr: 2.5.0-9.el9_9.8
-    sourcerpm: expat-2.5.0-9.el9_9.8.src.rpm
+    evr: 2.5.0-9.el9_9.11
+    sourcerpm: expat-2.5.0-9.el9_9.11.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/os/Packages/g/gzip-1.12-2.el9_8.x86_64.rpm
     repoid: rhel-9-for-x86_64-baseos-rpms
     size: 172571
@@ -1145,13 +1145,13 @@ arches:
     name: libutempter
     evr: 1.2.1-6.el9
     sourcerpm: libutempter-1.2.1-6.el9.src.rpm
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/os/Packages/o/openssl-3.5.9-1.el9_9.x86_64.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/os/Packages/o/openssl-3.5.10-1.el9_9.x86_64.rpm
     repoid: rhel-9-for-x86_64-baseos-rpms
-    size: 1573955
-    checksum: sha256:963adf14327b5da8b831ac9ac31cecdf200c84ab18bdd009f2dd4f5ed70ff603
+    size: 1577067
+    checksum: sha256:3c254ef9d90dfe1b0572b10a2338e0f6b5ae85fd6a916e6b6134d89abdb1d4a2
     name: openssl
-    evr: 1:3.5.9-1.el9_9
-    sourcerpm: openssl-3.5.9-1.el9_9.src.rpm
+    evr: 1:3.5.10-1.el9_9
+    sourcerpm: openssl-3.5.10-1.el9_9.src.rpm
   - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/os/Packages/p/pam-1.5.1-29.el9.x86_64.rpm
     repoid: rhel-9-for-x86_64-baseos-rpms
     size: 645188
@@ -1208,12 +1208,12 @@ arches:
     checksum: sha256:b28fc8b66c181f84b0a434433313d6c2d885622b60639cd5d41a726c09dcf715
     name: libxslt
     evr: 1.1.34-16.el9
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/appstream/source/SRPMS/Packages/o/openscap-1.3.14-1.el9_8.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/appstream/source/SRPMS/Packages/o/openscap-1.3.16-1.el9_9.src.rpm
     repoid: rhel-9-for-x86_64-appstream-source-rpms
-    size: 13993305
-    checksum: sha256:850491a67daa1831f0364154c4282876c32e3d1216c4e3be3e6ca547086263de
+    size: 14161868
+    checksum: sha256:d68f030c94878f78a06e349c4d59d2aa0646495e01b3d2c876ce07a15e2e7f59
     name: openscap
-    evr: 1:1.3.14-1.el9_8
+    evr: 1:1.3.16-1.el9_9
   - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/appstream/source/SRPMS/Packages/x/xmlsec1-1.2.29-13.el9.src.rpm
     repoid: rhel-9-for-x86_64-appstream-source-rpms
     size: 2000140
@@ -1232,24 +1232,24 @@ arches:
     checksum: sha256:4708420bdde578448be8c06a6b608635743682f6370d7d45d7cae46842529fa0
     name: cracklib
     evr: 2.9.6-28.el9
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/source/SRPMS/Packages/d/dbus-1.12.20-10.el9.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/source/SRPMS/Packages/d/dbus-1.12.20-10.el9_9.1.src.rpm
     repoid: rhel-9-for-x86_64-baseos-source-rpms
-    size: 2150610
-    checksum: sha256:d88039380a8ddb931ee40f6e4465e77265c6b6ad9c9bd2a6d5cee23778a24313
+    size: 2153827
+    checksum: sha256:777f8dd415f81703f8ddcea307ade7a013e7207d40f300747110adf2afa3a038
     name: dbus
-    evr: 1:1.12.20-10.el9
+    evr: 1:1.12.20-10.el9_9.1
   - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/source/SRPMS/Packages/d/dbus-broker-28-10.el9_9.src.rpm
     repoid: rhel-9-for-x86_64-baseos-source-rpms
     size: 259162
     checksum: sha256:b8f84fce832cc69fa028a8b57af8d5598447f612262b418799714e1ef20dc0eb
     name: dbus-broker
     evr: 28-10.el9_9
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/source/SRPMS/Packages/e/expat-2.5.0-9.el9_9.8.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/source/SRPMS/Packages/e/expat-2.5.0-9.el9_9.11.src.rpm
     repoid: rhel-9-for-x86_64-baseos-source-rpms
-    size: 8431764
-    checksum: sha256:eab744300e98369808dc49c509237234da7ded9273e806b2bd29fb7a4f316b0b
+    size: 8435535
+    checksum: sha256:29dcf6adfab720e9112d4dff75459c7e39a92bada416f72b4920fa6d05471b8c
     name: expat
-    evr: 2.5.0-9.el9_9.8
+    evr: 2.5.0-9.el9_9.11
   - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/source/SRPMS/Packages/g/gzip-1.12-2.el9_8.src.rpm
     repoid: rhel-9-for-x86_64-baseos-source-rpms
     size: 859023
@@ -1292,12 +1292,12 @@ arches:
     checksum: sha256:e48843d2734fefad084a86165860ea9575bdc53f63bb5845d8807ce9ccb4f914
     name: libutempter
     evr: 1.2.1-6.el9
-  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/source/SRPMS/Packages/o/openssl-3.5.9-1.el9_9.src.rpm
+  - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/source/SRPMS/Packages/o/openssl-3.5.10-1.el9_9.src.rpm
     repoid: rhel-9-for-x86_64-baseos-source-rpms
-    size: 54059665
-    checksum: sha256:260f03b85c0f0b1169b4a5ac67afe7a8b1537ef9f3153ffc637d498a56a9ef6a
+    size: 54205691
+    checksum: sha256:b998618b7537c534c7cbb97c71c85307f09733052f1246b07c422ec2be673bc4
     name: openssl
-    evr: 1:3.5.9-1.el9_9
+    evr: 1:3.5.10-1.el9_9
   - url: https://cdn.redhat.com/content/dist/rhel9/9/x86_64/baseos/source/SRPMS/Packages/p/pam-1.5.1-29.el9.src.rpm
     repoid: rhel-9-for-x86_64-baseos-source-rpms
     size: 1143418
