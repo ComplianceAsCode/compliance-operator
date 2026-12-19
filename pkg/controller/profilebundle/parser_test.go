@@ -104,15 +104,19 @@ func TestBundleStatusIgnoresOtherParserPods(t *testing.T) {
 func TestRefusedBundleKeepsSameNamedWorkload(t *testing.T) {
 	t.Setenv(common.AuthorizedNamespacesEnv, "")
 	pb := opBundle()
-	if pb.Namespace != "openshift-compliance" {
-		t.Skip("the names below collide in openshift-compliance")
+	// The collision can be built in any operator namespace: "ocp4" in
+	// "ci-op-test" and "ocp4-ci" in "op-test" both name their parser
+	// "ocp4-ci-op-test-pp", like "ocp4" in "openshift-compliance" and
+	// "ocp4-openshift" in "compliance" both name theirs
+	// "ocp4-openshift-compliance-pp".
+	head, tail, ok := strings.Cut(pb.Namespace, "-")
+	if !ok {
+		t.Skip("the operator namespace has no dash to split the names at")
 	}
-	// "ocp4-openshift" in "compliance" and "ocp4" in "openshift-compliance"
-	// both name their parser "ocp4-openshift-compliance-pp".
 	tenant := &compliancev1alpha1.ProfileBundle{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:       "ocp4-openshift",
-			Namespace:  "compliance",
+			Name:       pb.Name + "-" + head,
+			Namespace:  tail,
 			Finalizers: []string{compliancev1alpha1.ProfileBundleFinalizer},
 		},
 		Spec:   compliancev1alpha1.ProfileBundleSpec{ContentImage: "registry.example.com/other:latest", ContentFile: "other-ds.xml"},
