@@ -23,6 +23,7 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 var _ = Describe("Suites of a namespace that isn't authorized", func() {
@@ -122,5 +123,21 @@ var _ = Describe("Suites of a namespace that isn't authorized", func() {
 		rem := &compv1alpha1.ComplianceRemediation{}
 		Expect(reconciler.Client.Get(ctx, types.NamespacedName{Name: remName, Namespace: suiteNs}, rem)).To(Succeed())
 		Expect(rem.Spec.Apply).To(BeTrue())
+	})
+
+	It("drops the validation message once the suite is valid", func() {
+		key := types.NamespacedName{Name: suiteName, Namespace: suiteNs}
+		found := &compv1alpha1.ComplianceSuite{}
+		Expect(reconciler.Client.Get(ctx, key, found)).To(Succeed())
+		found.Finalizers = []string{compv1alpha1.SuiteFinalizer}
+		Expect(reconciler.Client.Update(ctx, found)).To(Succeed())
+		found.Status.ErrorMessage = suiteInvalidPrefix + "it was"
+		found.Status.SetConditionInvalid()
+		Expect(reconciler.Client.Status().Update(ctx, found)).To(Succeed())
+
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(reconciler.Client.Get(ctx, key, found)).To(Succeed())
+		Expect(found.Status.ErrorMessage).To(BeEmpty())
 	})
 })

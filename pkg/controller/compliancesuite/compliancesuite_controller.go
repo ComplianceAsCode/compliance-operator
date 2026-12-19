@@ -3,6 +3,7 @@ package compliancesuite
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	compv1alpha1 "github.com/ComplianceAsCode/compliance-operator/pkg/apis/compliance/v1alpha1"
@@ -147,6 +148,12 @@ func (r *ReconcileComplianceSuite) Reconcile(ctx context.Context, request reconc
 		// return immediately and don't schedule nor reconcile scans
 		return reconcile.Result{}, r.issueValidationError(suite, errorMsg, reqLogger)
 	}
+	// The suite may have been invalid before, e.g. until its namespace got authorized.
+	if strings.HasPrefix(suite.Status.ErrorMessage, suiteInvalidPrefix) {
+		sCopy := suite.DeepCopy()
+		sCopy.Status.ErrorMessage = ""
+		return reconcile.Result{}, r.Client.Status().Update(context.TODO(), sCopy)
+	}
 
 	if suite.Status.Conditions.GetCondition("Processing") == nil {
 		sCopy := suite.DeepCopy()
@@ -223,8 +230,10 @@ func (r *ReconcileComplianceSuite) validateSuite(suite *compv1alpha1.ComplianceS
 	return true, ""
 }
 
+const suiteInvalidPrefix = "Suite was invalid: "
+
 func (r *ReconcileComplianceSuite) issueValidationError(suite *compv1alpha1.ComplianceSuite, errorMsg string, logger logr.Logger) error {
-	enhancedMessage := fmt.Sprintf("Suite was invalid: %s", errorMsg)
+	enhancedMessage := suiteInvalidPrefix + errorMsg
 	logger.Info(enhancedMessage)
 
 	// Issue event
