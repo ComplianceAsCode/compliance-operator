@@ -126,6 +126,14 @@ func (r *ReconcileComplianceRemediation) Reconcile(ctx context.Context, request 
 		r.Metrics.IncComplianceRemediationStatus(rCopy.Name, rCopy.Status)
 		return reconcile.Result{}, nil
 	}
+	// Check the authorization before anything that mutates the remediation:
+	// the outdated-label removal below must not run for a namespace that
+	// isn't authorized, or the remediation keeps its state but loses the
+	// label a list by that label selects it with.
+	if !common.IsNamespaceAuthorized(remediationInstance.Namespace) {
+		return reconcile.Result{}, r.reportNotAuthorized(remediationInstance)
+	}
+
 	if isNoLongerOutdated(remediationInstance) {
 		reqLogger.Info("Updating remediation cause it's no longer outdated")
 		rCopy := remediationInstance.DeepCopy()
@@ -187,6 +195,41 @@ func (r *ReconcileComplianceRemediation) Reconcile(ctx context.Context, request 
 	}
 	reqLogger.Info("Done reconciling")
 	return reconcile.Result{}, nil
+}
+
+func notAuthorizedMessage(rem *compv1alpha1.ComplianceRemediation) string {
+	return common.NotAuthorizedMessage("Applying or removing remediations", rem.Namespace)
+}
+
+// reportNotAuthorized handles a remediation of a namespace that isn't
+// authorized: it neither applies, updates nor removes it, nor looks at its
+// dependencies. The state keeps telling what is applied, and the error message
+// and a warning event tell why an asked change doesn't happen.
+func (r *ReconcileComplianceRemediation) reportNotAuthorized(rem *compv1alpha1.ComplianceRemediation) error {
+	applied := rem.Status.ApplicationState == compv1alpha1.RemediationApplied ||
+		rem.Status.ApplicationState == compv1alpha1.RemediationOutdated
+	// Removing spec.outdated asks to apply the current object instead.
+	changeAsked := rem.Spec.Apply != applied ||
+		(rem.Status.ApplicationState == compv1alpha1.RemediationOutdated && rem.Spec.Outdated.Object == nil)
+	status := rem.Status
+	if status.ApplicationState == compv1alpha1.RemediationPending {
+		status.ApplicationState = compv1alpha1.RemediationNotApplied
+	}
+	if changeAsked {
+		status.ErrorMessage = notAuthorizedMessage(rem)
+	} else if status.ErrorMessage == notAuthorizedMessage(rem) {
+		status.ErrorMessage = ""
+	}
+	if status.ApplicationState == rem.Status.ApplicationState && status.ErrorMessage == rem.Status.ErrorMessage {
+		return nil
+	}
+	if changeAsked && status.ErrorMessage != rem.Status.ErrorMessage {
+		r.Recorder.Event(rem, corev1.EventTypeWarning, "RemediationNotAuthorized", status.ErrorMessage)
+	}
+	remCopy := rem.DeepCopy()
+	remCopy.Status.ApplicationState = status.ApplicationState
+	remCopy.Status.ErrorMessage = status.ErrorMessage
+	return r.Client.Status().Update(context.TODO(), remCopy)
 }
 
 // Gets a remediation and ensures the object exists in the cluster if the
@@ -595,7 +638,7 @@ func getObjFromKubeDep(dep compv1alpha1.RemediationObjectDependencyReference) cl
 func isRemDepHandled(r *ReconcileComplianceRemediation, rem *compv1alpha1.ComplianceRemediation, checkId string, logger logr.Logger) (bool, error) {
 	var checkList compv1alpha1.ComplianceCheckResultList
 
-	err := r.Client.List(context.TODO(), &checkList, client.MatchingFields{"id": checkId})
+	err := r.Client.List(context.TODO(), &checkList, client.InNamespace(rem.Namespace), client.MatchingFields{"id": checkId})
 	if err != nil {
 		logger.Error(err, "Could not list checks by ID", compv1alpha1.ComplianceRemediationDependencyField, checkId)
 		return false, err
@@ -776,6 +819,10 @@ func (r *ReconcileComplianceRemediation) setRemediationStatus(rem *compv1alpha1.
 		}
 		rem.Status.ErrorMessage = errorApplying.Error()
 		return
+	}
+	// The namespace has been authorized since.
+	if rem.Status.ErrorMessage == notAuthorizedMessage(rem) {
+		rem.Status.ErrorMessage = ""
 	}
 
 	if !rem.Spec.Apply {

@@ -158,6 +158,18 @@ func getScanConfigMaps(crClient aggregatorCrClient, scan, namespace string) ([]v
 	return cMapList.Items, nil
 }
 
+// resultsOfNamespace keeps the result ConfigMaps of the scan of namespace ns,
+// leaving out those of scans of the same name in other namespaces.
+func resultsOfNamespace(configMaps []v1.ConfigMap, ns string) []v1.ConfigMap {
+	own := make([]v1.ConfigMap, 0, len(configMaps))
+	for i := range configMaps {
+		if utils.IsResultOfNamespace(&configMaps[i], ns) {
+			own = append(own, configMaps[i])
+		}
+	}
+	return own
+}
+
 func readCompressedData(compressed string) (*bzip2.Reader, error) {
 	decoded, err := base64.StdEncoding.DecodeString(compressed)
 	if err != nil {
@@ -862,6 +874,7 @@ func aggregator(cmd *cobra.Command, args []string) {
 		cmdLog.Error(err, "getScanConfigMaps failed")
 		os.Exit(1)
 	}
+	configMaps = resultsOfNamespace(configMaps, aggregatorConf.Namespace)
 
 	contentFile, err := readContent(aggregatorConf.Content)
 	if err != nil {

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io/ioutil"
 	"math"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -297,7 +299,113 @@ func (r *ReconcileComplianceScan) validate(instance *compv1alpha1.ComplianceScan
 		return false, nil
 	}
 
+	// A finished scan starts nothing, and its next run goes through PENDING.
+	if instance.Status.Phase != compv1alpha1.PhaseDone && !common.IsNamespaceAuthorized(instance.Namespace) {
+		reason, err := r.unauthorizedScanReason(instance)
+		if err != nil {
+			return false, err
+		}
+		if reason != "" {
+			return false, r.refuseScan(instance, reason, logger)
+		}
+	}
+
 	return true, nil
+}
+
+// xccdfIDRegex matches the characters of an XCCDF ID.
+var xccdfIDRegex = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+
+// unauthorizedScanReason returns why a scan of a namespace that isn't
+// authorized can't run, or "" if it can: such a scan may only run OpenSCAP
+// content that a ProfileBundle of the operator namespace defines, untailored.
+func (r *ReconcileComplianceScan) unauthorizedScanReason(scan *compv1alpha1.ComplianceScan) (string, error) {
+	if scan.Spec.ScannerType == compv1alpha1.ScannerTypeCEL {
+		return common.NotAuthorizedMessage("Running CEL scans", scan.Namespace), nil
+	}
+	if scan.Spec.TailoringConfigMap != nil {
+		return common.NotAuthorizedMessage("Scanning with a TailoredProfile", scan.Namespace), nil
+	}
+	// The scanner script passes them to oscap unquoted.
+	if !xccdfIDRegex.MatchString(scan.Spec.Profile) || (scan.Spec.Rule != "" && !xccdfIDRegex.MatchString(scan.Spec.Rule)) {
+		return fmt.Sprintf("The profile and rule of a scan in namespace %s may only contain letters, digits, '_', '.' and '-'",
+			scan.Namespace), nil
+	}
+	image := getInitContainerImage(&scan.Spec, logr.Discard())
+	found, err := utils.HasOperatorNamespaceBundle(r.Client, func(pb compv1alpha1.ProfileBundleSpec) bool {
+		return pb.ContentImage == image && pb.ContentFile == scan.Spec.Content
+	})
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return common.NotAuthorizedMessage("Scanning content that no ProfileBundle of the operator namespace defines",
+			scan.Namespace), nil
+	}
+	return "", nil
+}
+
+// refuseScan ends a scan with an error, without running it. It deletes the
+// pods that the scan started before it was refused, e.g. before an upgrade,
+// and drops a rerun request, which the refusal answers.
+func (r *ReconcileComplianceScan) refuseScan(scan *compv1alpha1.ComplianceScan, reason string, logger logr.Logger) error {
+	logger.Info("Refusing the scan", "reason", reason)
+	if err := r.deletePodsOfScan(scan); err != nil {
+		return err
+	}
+	scanCopy := scan.DeepCopy()
+	// A finished scan that still asked for a rerun would go back to PENDING.
+	if scan.NeedsRescan() || scan.NeedsTimeoutRescan() {
+		delete(scanCopy.Annotations, compv1alpha1.ComplianceCheckCountAnnotation)
+		delete(scanCopy.Annotations, compv1alpha1.ComplianceScanRescanAnnotation)
+		delete(scanCopy.Annotations, compv1alpha1.ComplianceScanTimeoutAnnotation)
+		if err := r.Client.Update(context.TODO(), scanCopy); err != nil {
+			return err
+		}
+	}
+	r.Recorder.Event(scan, corev1.EventTypeWarning, "ScanNotAuthorized", reason)
+	scanCopy.Status.Phase = compv1alpha1.PhaseDone
+	scanCopy.Status.Result = compv1alpha1.ResultError
+	scanCopy.Status.ErrorMessage = reason
+	scanCopy.Status.EndTimestamp = &metav1.Time{Time: time.Now()}
+	scanCopy.Status.SetConditionInvalid()
+	if err := r.Client.Status().Update(context.TODO(), scanCopy); err != nil {
+		return err
+	}
+	r.Metrics.IncComplianceScanStatus(scanCopy.Name, scanCopy.Status)
+	return nil
+}
+
+// deletePodsOfScan deletes the scanner, platform and aggregator pods started
+// for a scan. Same-named scans of other namespaces have pods of the same names
+// and labels; the --namespace argument of a pod tells which scan it runs for.
+func (r *ReconcileComplianceScan) deletePodsOfScan(scan *compv1alpha1.ComplianceScan) error {
+	pods := &corev1.PodList{}
+	if err := r.Client.List(context.TODO(), pods, client.InNamespace(common.GetComplianceOperatorNamespace()),
+		client.MatchingLabels{compv1alpha1.ComplianceScanLabel: scan.Name}); err != nil {
+		return err
+	}
+	for i := range pods.Items {
+		if !podRunsForNamespace(&pods.Items[i], scan.Namespace) {
+			continue
+		}
+		if err := r.Client.Delete(context.TODO(), &pods.Items[i]); err != nil && !errors.IsNotFound(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+func podRunsForNamespace(pod *corev1.Pod, ns string) bool {
+	arg := "--namespace=" + ns
+	for _, containers := range [][]corev1.Container{pod.Spec.InitContainers, pod.Spec.Containers} {
+		for i := range containers {
+			if slices.Contains(containers[i].Command, arg) || slices.Contains(containers[i].Args, arg) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (r *ReconcileComplianceScan) notifyUseOfDeprecatedProfile(instance *compv1alpha1.ComplianceScan, logger logr.Logger) error {
@@ -445,11 +553,17 @@ func (r *ReconcileComplianceScan) phasePendingHandler(instance *compv1alpha1.Com
 		return reconcile.Result{}, err
 	}
 
+	if err := r.deleteLeftoverResults(instance); err != nil {
+		logger.Error(err, "Cannot delete leftover result ConfigMaps")
+		return reconcile.Result{}, err
+	}
+
 	// Update the scan instance, the next phase is running
 	instance.Status.Phase = compv1alpha1.PhaseLaunching
 	instance.Status.Result = compv1alpha1.ResultNotAvailable
 	instance.Status.StartTimestamp = &metav1.Time{Time: time.Now()}
 	instance.Status.EndTimestamp = nil
+	instance.Status.ErrorMessage = ""
 	err = r.Client.Status().Update(context.TODO(), instance)
 	if err != nil {
 		logger.Error(err, "Cannot update the status")
@@ -580,7 +694,7 @@ func (r *ReconcileComplianceScan) createKubeletConfigCM(instance *compv1alpha1.C
 	kubeletConfigCM := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      getKubeletCMNameForScan(instance, node),
-			Namespace: instance.Namespace,
+			Namespace: common.GetComplianceOperatorNamespace(),
 			CreationTimestamp: metav1.Time{
 				Time: time.Now(),
 			},
@@ -627,7 +741,7 @@ func (r *ReconcileComplianceScan) handleRuntimeKubeletConfig(instance *compv1alp
 	for _, node := range nodes.Items {
 		// check if the configmap already exists for the node
 		kubeletConfigCM := &corev1.ConfigMap{}
-		err := r.Client.Get(context.TODO(), types.NamespacedName{Name: getKubeletCMNameForScan(instance, &node), Namespace: instance.Namespace}, kubeletConfigCM)
+		err := r.Client.Get(context.TODO(), types.NamespacedName{Name: getKubeletCMNameForScan(instance, &node), Namespace: common.GetComplianceOperatorNamespace()}, kubeletConfigCM)
 		if err != nil {
 			if !errors.IsNotFound(err) {
 				logger.Error(err, "Error getting the configmap for the runtime kubeletconfig", "node", node.Name)
@@ -850,7 +964,7 @@ func (r *ReconcileComplianceScan) fetchResultCounts(scan *compv1alpha1.Complianc
 	checkListOpts := client.MatchingLabels{
 		compv1alpha1.ComplianceScanLabel: scan.Name,
 	}
-	if err := r.Client.List(context.TODO(), &checkList, &checkListOpts); err != nil {
+	if err := r.Client.List(context.TODO(), &checkList, client.InNamespace(scan.Namespace), &checkListOpts); err != nil {
 		logger.Error(err, "Cannot list the check results")
 		return 0, err
 	}
@@ -1033,7 +1147,7 @@ func (r *ReconcileComplianceScan) generateResultEventForScan(scan *compv1alpha1.
 			compv1alpha1.ComplianceCheckInconsistentLabel)
 	}
 
-	err, haveOutdatedRems := utils.HaveOutdatedRemediations(r.Client)
+	err, haveOutdatedRems := utils.HaveOutdatedRemediations(r.Client, scan.Namespace)
 	if err != nil {
 		logger.Info("Could not check if there exist any obsolete remediations", "Scan.Name", scan.Name)
 	}
@@ -1064,6 +1178,26 @@ func (r *ReconcileComplianceScan) deleteResultConfigMaps(instance *compv1alpha1.
 	err := r.Client.DeleteAllOf(context.Background(), &corev1.ConfigMap{}, inNs, withLabel)
 	if err != nil {
 		return err
+	}
+	return nil
+}
+
+// deleteLeftoverResults deletes the result ConfigMaps that earlier runs left
+// for the scan's name and namespace. The scanner of a new run would not
+// overwrite them, and the scan would take them for its own results.
+func (r *ReconcileComplianceScan) deleteLeftoverResults(scan *compv1alpha1.ComplianceScan) error {
+	cms := &corev1.ConfigMapList{}
+	if err := r.Client.List(context.TODO(), cms, client.InNamespace(common.GetComplianceOperatorNamespace()),
+		client.MatchingLabels{compv1alpha1.ComplianceScanLabel: scan.Name, compv1alpha1.ResultLabel: ""}); err != nil {
+		return err
+	}
+	for i := range cms.Items {
+		if !utils.IsResultOfNamespace(&cms.Items[i], scan.Namespace) {
+			continue
+		}
+		if err := r.Client.Delete(context.TODO(), &cms.Items[i]); err != nil && !errors.IsNotFound(err) {
+			return err
+		}
 	}
 	return nil
 }
@@ -1218,7 +1352,7 @@ func gatherResults(r *ReconcileComplianceScan, h scanTypeHandler) (compv1alpha1.
 		compv1alpha1.ComplianceCheckInconsistentLabel: "",
 		compv1alpha1.ComplianceScanLabel:              instance.Name,
 	}
-	if err := r.Client.List(context.TODO(), &checkList, &checkListOpts); err != nil {
+	if err := r.Client.List(context.TODO(), &checkList, client.InNamespace(instance.Namespace), &checkListOpts); err != nil {
 		isReady = false
 	}
 	if len(checkList.Items) > 0 {

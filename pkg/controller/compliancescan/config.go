@@ -3,6 +3,7 @@ package compliancescan
 import (
 	"context"
 	"os"
+	"reflect"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -182,45 +183,31 @@ exit 0
 `
 
 func createConfigMaps(r *ReconcileComplianceScan, scriptCmName, envCmName, platformEnvCmName string, scan *compv1alpha1.ComplianceScan) error {
-	cm := &corev1.ConfigMap{}
-
-	if err := r.Client.Get(context.TODO(), types.NamespacedName{
-		Name:      scriptCmName,
-		Namespace: common.GetComplianceOperatorNamespace(),
-	}, cm); err != nil {
-		if !errors.IsNotFound(err) {
-			return err
-		}
-		if err := r.Client.Create(context.TODO(), defaultOpenScapScriptCm(scriptCmName, scan)); err != nil {
+	for _, cm := range []*corev1.ConfigMap{
+		defaultOpenScapScriptCm(scriptCmName, scan),
+		defaultOpenScapEnvCm(envCmName, scan),
+		platformOpenScapEnvCm(platformEnvCmName, scan),
+	} {
+		if err := ensureConfigMap(r, cm); err != nil {
 			return err
 		}
 	}
-
-	if err := r.Client.Get(context.TODO(), types.NamespacedName{
-		Name:      envCmName,
-		Namespace: common.GetComplianceOperatorNamespace(),
-	}, cm); err != nil {
-		if !errors.IsNotFound(err) {
-			return err
-		}
-		if err := r.Client.Create(context.TODO(), defaultOpenScapEnvCm(envCmName, scan)); err != nil {
-			return err
-		}
-	}
-
-	if err := r.Client.Get(context.TODO(), types.NamespacedName{
-		Name:      platformEnvCmName,
-		Namespace: common.GetComplianceOperatorNamespace(),
-	}, cm); err != nil {
-		if !errors.IsNotFound(err) {
-			return err
-		}
-		if err := r.Client.Create(context.TODO(), platformOpenScapEnvCm(platformEnvCmName, scan)); err != nil {
-			return err
-		}
-	}
-
 	return nil
+}
+
+// ensureConfigMap creates cm, or sets the data of an existing ConfigMap of the
+// same name, which an earlier scan may have left.
+func ensureConfigMap(r *ReconcileComplianceScan, cm *corev1.ConfigMap) error {
+	found := &corev1.ConfigMap{}
+	err := r.Client.Get(context.TODO(), types.NamespacedName{Name: cm.Name, Namespace: cm.Namespace}, found)
+	if errors.IsNotFound(err) {
+		return r.Client.Create(context.TODO(), cm)
+	}
+	if err != nil || reflect.DeepEqual(found.Data, cm.Data) {
+		return err
+	}
+	found.Data = cm.Data
+	return r.Client.Update(context.TODO(), found)
 }
 
 func defaultOpenScapScriptCm(name string, scan *compv1alpha1.ComplianceScan) *corev1.ConfigMap {
@@ -337,9 +324,19 @@ func scriptCmForScan(scan *compv1alpha1.ComplianceScan) string {
 }
 
 func envCmForScan(scan *compv1alpha1.ComplianceScan) string {
-	return utils.DNSLengthName("scap-env-", "%s-%s", scan.Name, OpenScapEnvConfigMapName)
+	return utils.DNSLengthName("scap-env-", "%s-%s", envCmKey(scan), OpenScapEnvConfigMapName)
 }
 
 func envCmForPlatformScan(scan *compv1alpha1.ComplianceScan) string {
-	return utils.DNSLengthName("scap-env-", "%s-%s", scan.Name, OpenScapPlatformEnvConfigMapName)
+	return utils.DNSLengthName("scap-env-", "%s-%s", envCmKey(scan), OpenScapPlatformEnvConfigMapName)
+}
+
+// envCmKey names the environment ConfigMaps of a scan, which hold its profile
+// and content. Scans of other namespaces than the operator's use their UID, so
+// that they never share them with a scan of the same name.
+func envCmKey(scan *compv1alpha1.ComplianceScan) string {
+	if scan.Namespace == common.GetComplianceOperatorNamespace() {
+		return scan.Name
+	}
+	return string(scan.UID)
 }

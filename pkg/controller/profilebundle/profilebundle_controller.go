@@ -2,6 +2,7 @@ package profilebundle
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -30,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -58,6 +60,7 @@ func newReconciler(mgr manager.Manager, met *metrics.Metrics, si utils.CtlplaneS
 		Client:         mgr.GetClient(),
 		Scheme:         mgr.GetScheme(),
 		reader:         mgr.GetAPIReader(),
+		Recorder:       mgr.GetEventRecorderFor("profilebundlectrl"),
 		Metrics:        met,
 		schedulingInfo: si,
 	}
@@ -80,9 +83,10 @@ type ReconcileProfileBundle struct {
 	reader client.Reader
 	// This Client, initialized using mgr.Client() above, is a split Client
 	// that reads objects from the cache and writes to the apiserver
-	Client  client.Client
-	Scheme  *runtime.Scheme
-	Metrics *metrics.Metrics
+	Client   client.Client
+	Scheme   *runtime.Scheme
+	Recorder record.EventRecorder
+	Metrics  *metrics.Metrics
 	// helps us schedule platform scans on the nodes labeled for the
 	// compliance operator's control plane
 	schedulingInfo utils.CtlplaneSchedulingInfo
@@ -145,6 +149,20 @@ func (r *ReconcileProfileBundle) Reconcile(ctx context.Context, request reconcil
 	err = r.deleteNonNamespacedWorkload(instance, reqLogger)
 	if err != nil {
 		return reconcile.Result{}, err
+	}
+
+	// The parser runs the content image in the operator namespace. Without
+	// authorization, only parse content that the operator namespace defines.
+	if !common.IsNamespaceAuthorized(instance.Namespace) {
+		defined, err := utils.HasOperatorNamespaceBundle(r.Client, func(pb compliancev1alpha1.ProfileBundleSpec) bool {
+			return pb == instance.Spec
+		})
+		if err != nil {
+			return reconcile.Result{}, err
+		}
+		if !defined {
+			return r.refuseBundle(instance, reqLogger)
+		}
 	}
 
 	annotations := map[string]string{}
@@ -222,7 +240,8 @@ func (r *ReconcileProfileBundle) Reconcile(ctx context.Context, request reconcil
 
 	labels := getWorkloadLabels(instance)
 	foundPods := &corev1.PodList{}
-	err = r.Client.List(context.TODO(), foundPods, client.MatchingLabels(labels))
+	err = r.Client.List(context.TODO(), foundPods, client.InNamespace(common.GetComplianceOperatorNamespace()), client.MatchingLabels(labels))
+	foundPods.Items = parserPodsOf(foundPods.Items, instance)
 
 	if len(foundPods.Items) == 0 {
 		reqLogger.Info("Pod not scheduled yet. Waiting for Deployment to do it.",
@@ -307,10 +326,7 @@ func (r *ReconcileProfileBundle) Reconcile(ctx context.Context, request reconcil
 
 func (r *ReconcileProfileBundle) profileBundleDeleteHandler(pb *compliancev1alpha1.ProfileBundle, logger logr.Logger) error {
 	logger.Info("The ProfileBundle is being deleted")
-	pod := r.newWorkloadForBundle(pb, "")
-	logger.Info("Deleting profileparser workload", "Pod.Name", pod.Name)
-	err := r.Client.Delete(context.TODO(), pod)
-	if err != nil && !errors.IsNotFound(err) {
+	if err := r.deleteWorkload(pb); err != nil {
 		return err
 	}
 
@@ -318,6 +334,48 @@ func (r *ReconcileProfileBundle) profileBundleDeleteHandler(pb *compliancev1alph
 	// remove our finalizer from the list and update it.
 	pbCopy.ObjectMeta.Finalizers = common.RemoveFinalizer(pbCopy.ObjectMeta.Finalizers, compliancev1alpha1.ProfileBundleFinalizer)
 	if err := r.Client.Update(context.TODO(), pbCopy); err != nil {
+		return err
+	}
+	return nil
+}
+
+// refuseBundle marks a bundle invalid instead of parsing it, and removes its
+// parser workload. It checks the bundle again later, because the operator
+// namespace's bundles may be created after it.
+func (r *ReconcileProfileBundle) refuseBundle(pb *compliancev1alpha1.ProfileBundle, logger logr.Logger) (reconcile.Result, error) {
+	retry := reconcile.Result{RequeueAfter: 30 * time.Second}
+	msg := common.NotAuthorizedMessage("Parsing content that no ProfileBundle of the operator namespace defines", pb.Namespace)
+	if pb.Status.DataStreamStatus == compliancev1alpha1.DataStreamInvalid && pb.Status.ErrorMessage == msg {
+		return retry, nil
+	}
+	logger.Info("Not parsing the ProfileBundle", "reason", msg)
+	r.Recorder.Event(pb, corev1.EventTypeWarning, "ProfileBundleNotAuthorized", msg)
+	if err := r.deleteWorkload(pb); err != nil {
+		return reconcile.Result{}, err
+	}
+	pbCopy := pb.DeepCopy()
+	pbCopy.Status.DataStreamStatus = compliancev1alpha1.DataStreamInvalid
+	pbCopy.Status.ErrorMessage = msg
+	pbCopy.Status.SetConditionInvalid()
+	if err := r.Client.Status().Update(context.TODO(), pbCopy); err != nil {
+		return reconcile.Result{}, err
+	}
+	return retry, nil
+}
+
+// deleteWorkload deletes the parser workload of pb. Workload names can be
+// ambiguous ("a-b" in namespace "c" and "a" in "b-c"), so it checks the
+// bundle label first.
+func (r *ReconcileProfileBundle) deleteWorkload(pb *compliancev1alpha1.ProfileBundle) error {
+	depl := r.newWorkloadForBundle(pb, "")
+	err := r.reader.Get(context.TODO(), types.NamespacedName{Name: depl.Name, Namespace: depl.Namespace}, depl)
+	if errors.IsNotFound(err) || (err == nil && !hasWorkloadLabels(depl, pb)) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := r.Client.Delete(context.TODO(), depl); err != nil && !errors.IsNotFound(err) {
 		return err
 	}
 	return nil
@@ -429,6 +487,30 @@ func profileparserCommand(pb *compliancev1alpha1.ProfileBundle) []string {
 		cmd = append(cmd, "--cel-path", path.Join("/content", pb.Spec.CELContentFile))
 	}
 	return cmd
+}
+
+// parserPodsOf keeps the parser pods of pb. The parsers of same-named bundles
+// of other namespaces carry the same labels; the command of their
+// profileparser container names the namespace they parse for.
+func parserPodsOf(pods []corev1.Pod, pb *compliancev1alpha1.ProfileBundle) []corev1.Pod {
+	own := make([]corev1.Pod, 0, len(pods))
+	for i := range pods {
+		if parsesForNamespace(&pods[i], pb.Namespace) {
+			own = append(own, pods[i])
+		}
+	}
+	return own
+}
+
+func parsesForNamespace(pod *corev1.Pod, ns string) bool {
+	for _, containers := range [][]corev1.Container{pod.Spec.InitContainers, pod.Spec.Containers} {
+		for _, c := range containers {
+			if j := slices.Index(c.Command, "--namespace"); j >= 0 && j+1 < len(c.Command) && c.Command[j+1] == ns {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func getWorkloadLabels(pb *compliancev1alpha1.ProfileBundle) map[string]string {

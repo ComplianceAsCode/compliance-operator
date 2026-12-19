@@ -3,7 +3,9 @@ package compliancesuite
 import (
 	"context"
 	"encoding/json"
+	"os"
 
+	"github.com/ComplianceAsCode/compliance-operator/pkg/controller/common"
 	"github.com/ComplianceAsCode/compliance-operator/pkg/controller/metrics"
 	"github.com/ComplianceAsCode/compliance-operator/pkg/controller/metrics/metricsfakes"
 
@@ -60,6 +62,8 @@ var _ = Describe("ComplianceSuiteController", func() {
 	}
 
 	BeforeEach(func() {
+		// These suites aren't in the operator namespace.
+		Expect(os.Setenv(common.AuthorizedNamespacesEnv, "*")).To(Succeed())
 		nodeScanSettings := compv1alpha1.ComplianceScanSpec{
 			ScanType:     compv1alpha1.ScanTypeNode,
 			NodeSelector: targetNodeSelector,
