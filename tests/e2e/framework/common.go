@@ -276,6 +276,16 @@ func (f *Framework) createFromYAMLString(y string) error {
 				}
 				log.Printf("pinning the operator to the master nodes, which the lane tests don't reboot")
 			}
+			if !f.isOnOpenShift() {
+				// The operator's generic platform creates no default
+				// ProfileBundles or metrics, and expects no OpenShift APIs,
+				// which a plain Kubernetes cluster doesn't serve.
+				env := map[string]string{"PLATFORM": "Generic"}
+				if err := injectDeploymentEnv(u, env); err != nil {
+					return fmt.Errorf("failed to set the operator environment: %w", err)
+				}
+				log.Printf("setting the operator environment before it starts: %v", env)
+			}
 		}
 
 		obj.SetNamespace(f.OperatorNamespace)
@@ -332,6 +342,14 @@ func (f *Framework) hasHostedControlPlane() bool {
 	return false
 }
 
+// isOnOpenShift reports whether the tests run against an OpenShift cluster.
+// The generic platform (plain Kubernetes clusters, such as the GKE clusters
+// the live tests use) serves none of the OpenShift-only APIs: no OAuth,
+// MachineConfigPool or ImageStream resources, and no built-in SCCs.
+func (f *Framework) isOnOpenShift() bool {
+	return !strings.EqualFold(f.Platform, "generic")
+}
+
 // shouldPinOperatorToMasters reports whether the cluster has master nodes to pin
 // the operator to. ROSA and other hosted control planes have none.
 func (f *Framework) shouldPinOperatorToMasters() (bool, error) {
@@ -380,26 +398,41 @@ func (f *Framework) addFrameworks() error {
 		}
 	}
 
-	// Additional testing objects
-	testObjs := [1]dynclient.ObjectList{
-		&configv1.OAuthList{},
-	}
-	for _, obj := range testObjs {
-		err := AddToFrameworkScheme(configv1.Install, obj)
-		if err != nil {
-			return fmt.Errorf("failed to add configv1 resource scheme to framework: %v", err)
+	// The generic platform (plain Kubernetes clusters, used for live tests
+	// outside OpenShift) serves none of the OpenShift-only APIs below.
+	if f.isOnOpenShift() {
+		// Additional testing objects
+		testObjs := [1]dynclient.ObjectList{
+			&configv1.OAuthList{},
 		}
-	}
-
-	// MCO objects
-	if !f.hasHostedControlPlane() {
-		mcoObjs := [2]dynclient.ObjectList{
-			&mcfgv1.MachineConfigPoolList{},
-			&mcfgv1.MachineConfigList{},
-		}
-		for _, obj := range mcoObjs {
-			err := AddToFrameworkScheme(mcfgapi.Install, obj)
+		for _, obj := range testObjs {
+			err := AddToFrameworkScheme(configv1.Install, obj)
 			if err != nil {
+				return fmt.Errorf("failed to add configv1 resource scheme to framework: %v", err)
+			}
+		}
+
+		// MCO objects
+		if !f.hasHostedControlPlane() {
+			mcoObjs := [2]dynclient.ObjectList{
+				&mcfgv1.MachineConfigPoolList{},
+				&mcfgv1.MachineConfigList{},
+			}
+			for _, obj := range mcoObjs {
+				err := AddToFrameworkScheme(mcfgapi.Install, obj)
+				if err != nil {
+					return fmt.Errorf("failed to add custom resource scheme to framework: %v", err)
+				}
+			}
+		}
+
+		// OpenShift objects
+		ocpObjs := [2]dynclient.ObjectList{
+			&imagev1.ImageStreamList{},
+			&imagev1.ImageStreamTagList{},
+		}
+		for _, obj := range ocpObjs {
+			if err := AddToFrameworkScheme(ocpapi.Install, obj); err != nil {
 				return fmt.Errorf("failed to add custom resource scheme to framework: %v", err)
 			}
 		}
@@ -415,17 +448,6 @@ func (f *Framework) addFrameworks() error {
 			if err != nil {
 				return fmt.Errorf("failed to add custom resource scheme to framework: %v", err)
 			}
-		}
-	}
-
-	// OpenShift objects
-	ocpObjs := [2]dynclient.ObjectList{
-		&imagev1.ImageStreamList{},
-		&imagev1.ImageStreamTagList{},
-	}
-	for _, obj := range ocpObjs {
-		if err := AddToFrameworkScheme(ocpapi.Install, obj); err != nil {
-			return fmt.Errorf("failed to add custom resource scheme to framework: %v", err)
 		}
 	}
 

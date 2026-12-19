@@ -147,6 +147,12 @@ DEFAULT_CONTENT_IMAGE=$(DEFAULT_KONFLUX_REPO)/$(APP_NAME)-content-dev:$(DEFAULT_
 CONTENT_IMAGE?=$(DEFAULT_CONTENT_IMAGE)
 # Specifies the image path to use for the content in the tests
 E2E_CONTENT_IMAGE_PATH?=$(DEFAULT_CONTENT_IMAGE)
+# Extra content images for the authorization tests: one for the bundles and
+# scans of the tenant namespaces, one for the control bundle and scan of the
+# operator namespace. Both must differ from E2E_CONTENT_IMAGE_PATH; empty
+# means the suite's defaults (see tests/e2e/authorization/main_test.go).
+E2E_FOREIGN_CONTENT_IMAGE_PATH?=
+E2E_CTRL_CONTENT_IMAGE_PATH?=
 # We specifically omit the tag here since we use this for testing
 # different images referenced by different tags.
 E2E_BROKEN_CONTENT_IMAGE_PATH?=ghcr.io/complianceascode/test-broken-content-ocp
@@ -642,7 +648,7 @@ endif
 	@$(GO) test -v ./pkg/utils/ -ginkgo.v
 
 .PHONY: e2e
-e2e: e2e-set-image prep-e2e e2e-scan-config e2e-deployment e2e-test-wait e2e-remediation ## Run full end-to-end tests that exercise content on an operational cluster.
+e2e: e2e-set-image prep-e2e e2e-scan-config e2e-deployment e2e-test-wait e2e-remediation e2e-authorization ## Run full end-to-end tests that exercise content on an operational cluster.
 
 .PHONY: e2e
 e2e-test-wait:
@@ -651,6 +657,16 @@ e2e-test-wait:
 .PHONY: e2e-scan-config
 e2e-scan-config: e2e-set-image prep-e2e ## Run scan and suite configuration end-to-end tests concurrently.
 	@LOG_CONTAINER_OUTPUT=1 CONTENT_IMAGE=$(E2E_CONTENT_IMAGE_PATH) BROKEN_CONTENT_IMAGE=$(E2E_BROKEN_CONTENT_IMAGE_PATH) $(GO) test ./tests/e2e/scan-config $(E2E_GO_TEST_FLAGS) -args $(E2E_ARGS) | tee tests/e2e-scan-config.log
+
+.PHONY: e2e-authorization
+# The authorization tests watch two tenant namespaces besides the operator's
+# own, like a MultiNamespace install, so they need no MachineConfigPool lanes
+# and skip their setup. The cluster-wide change the tests make (the AUTHORIZED_
+# NAMESPACES operator env) is restored on cleanup. FOREIGN_CONTENT_IMAGE and
+# CTRL_CONTENT_IMAGE override the two extra content images the tests use (see
+# tests/e2e/authorization/main_test.go).
+e2e-authorization: e2e-set-image prep-e2e ## Run the end-to-end tests of what the operator does in watched namespaces that need authorization.
+	@LOG_CONTAINER_OUTPUT=1 SKIP_MCP_SETUP=1 CONTENT_IMAGE=$(E2E_CONTENT_IMAGE_PATH) FOREIGN_CONTENT_IMAGE=$(E2E_FOREIGN_CONTENT_IMAGE_PATH) CTRL_CONTENT_IMAGE=$(E2E_CTRL_CONTENT_IMAGE_PATH) $(GO) test ./tests/e2e/authorization $(E2E_GO_TEST_FLAGS) -args $(E2E_ARGS) | tee tests/e2e-authorization.log
 
 .PHONY: e2e-deployment
 e2e-deployment: e2e-set-image prep-e2e ## Run operator deployment end-to-end tests concurrently.
