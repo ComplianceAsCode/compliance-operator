@@ -107,11 +107,11 @@ so by default it only scans there and doesn't change the cluster:
 
 | Resource in a watched namespace other than the operator's | Unless the namespace is authorized |
 |---|---|
-| ComplianceRemediation | not applied or removed; it keeps its state, and its `status.errorMessage` says why a change of `spec.apply` doesn't happen |
+| ComplianceRemediation | not applied, updated or removed; it keeps its state, and its `status.errorMessage` and a warning event say why a change asked through `spec.apply` or `spec.outdated` doesn't happen |
 | ComplianceSuite, or ScanSetting, with `autoApplyRemediations` | the suite doesn't run; its status says why |
 | `compliance.openshift.io/apply-remediations` annotation on a suite, with or without `remove-outdated` | ignored, with a warning event |
-| ComplianceScan | runs only OpenSCAP content of a ProfileBundle in the operator namespace (same image and file), without a TailoredProfile, and with profile and rule IDs made of letters, digits, `_`, `.` and `-`. Other scans end with an error, and the operator deletes the scanner and aggregator pods they started |
-| ProfileBundle | parsed only if a ProfileBundle in the operator namespace has the same spec, like the default `ocp4` and `rhcos4` bundles |
+| ComplianceScan | runs only OpenSCAP content of a ProfileBundle in the operator namespace (same image and file), without a TailoredProfile, and with profile and rule IDs made of letters, digits, `_`, `.` and `-`. Other scans end with an error, and the operator deletes the scanner and aggregator pods they started. A scan that already finished keeps its result until it runs again |
+| ProfileBundle | parsed only if a ProfileBundle in the operator namespace has the same spec, like the default `ocp4` and `rhcos4` bundles; otherwise it is invalid, with a warning event |
 
 To authorize namespaces, list them in the `AUTHORIZED_NAMESPACES` environment
 variable of the operator, separated by commas, or set it to `*` for all the
@@ -150,8 +150,11 @@ applied. So do MachineConfigPools that one of its suites paused to apply
 remediations; unpause such a pool with
 `oc patch mcp <pool> --type merge -p '{"spec":{"paused":false}}'`. Set the
 variable before upgrading if the other namespaces rely on remediations or
-tailoring. Scans of those namespaces that are running during the upgrade may
-not finish; delete them and their suite creates them again.
+tailoring. Scans of other watched namespaces, authorized or not, that are
+running during the upgrade may not finish; delete them and their suite creates
+them again. Scans refused before their namespace was authorized run again at
+their next scheduled run, or when you rerun them with the
+`compliance.openshift.io/rescan` annotation.
 
 The operator namespace is always authorized, so OwnNamespace and AllNamespaces
 installs are not affected.
