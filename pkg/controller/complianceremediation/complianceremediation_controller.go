@@ -198,23 +198,29 @@ func notAuthorizedMessage(rem *compv1alpha1.ComplianceRemediation) string {
 }
 
 // reportNotAuthorized handles a remediation of a namespace that isn't
-// authorized: it neither applies nor removes it, nor looks at its
-// dependencies. The state keeps telling whether the remediation is applied,
-// and the error message tells why a change of spec.apply doesn't happen.
+// authorized: it neither applies, updates nor removes it, nor looks at its
+// dependencies. The state keeps telling what is applied, and the error message
+// and a warning event tell why an asked change doesn't happen.
 func (r *ReconcileComplianceRemediation) reportNotAuthorized(rem *compv1alpha1.ComplianceRemediation) error {
 	applied := rem.Status.ApplicationState == compv1alpha1.RemediationApplied ||
 		rem.Status.ApplicationState == compv1alpha1.RemediationOutdated
+	// Removing spec.outdated asks to apply the current object instead.
+	changeAsked := rem.Spec.Apply != applied ||
+		(rem.Status.ApplicationState == compv1alpha1.RemediationOutdated && rem.Spec.Outdated.Object == nil)
 	status := rem.Status
 	if status.ApplicationState == compv1alpha1.RemediationPending {
 		status.ApplicationState = compv1alpha1.RemediationNotApplied
 	}
-	if rem.Spec.Apply != applied {
+	if changeAsked {
 		status.ErrorMessage = notAuthorizedMessage(rem)
 	} else if status.ErrorMessage == notAuthorizedMessage(rem) {
 		status.ErrorMessage = ""
 	}
 	if status.ApplicationState == rem.Status.ApplicationState && status.ErrorMessage == rem.Status.ErrorMessage {
 		return nil
+	}
+	if changeAsked && status.ErrorMessage != rem.Status.ErrorMessage {
+		r.Recorder.Event(rem, corev1.EventTypeWarning, "RemediationNotAuthorized", status.ErrorMessage)
 	}
 	remCopy := rem.DeepCopy()
 	remCopy.Status.ApplicationState = status.ApplicationState

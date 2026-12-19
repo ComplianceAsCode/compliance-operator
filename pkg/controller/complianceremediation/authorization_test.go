@@ -115,6 +115,18 @@ var _ = Describe("Remediations of a namespace that isn't authorized", func() {
 		Expect(got.Status.ErrorMessage).To(BeEmpty())
 	})
 
+	It("doesn't update an outdated remediation, which stays Outdated, and warns once", func() {
+		// The operator kept the previous object applied; spec.outdated was removed to move to spec.current.
+		rem.Status.ApplicationState = compv1alpha1.RemediationOutdated
+		start(cm)
+		got := reconcileRem()
+		Expect(got.Status.ApplicationState).To(Equal(compv1alpha1.RemediationOutdated))
+		Expect(got.Status.ErrorMessage).To(ContainSubstring(common.AuthorizedNamespacesEnv))
+		events := reconciler.Recorder.(*record.FakeRecorder).Events
+		Expect(events).To(HaveLen(1))
+		Expect(<-events).To(ContainSubstring("RemediationNotAuthorized"))
+	})
+
 	It("doesn't look up the objects it depends on", func() {
 		other := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "other-cm", Namespace: "other-ns"}}
 		rem.Annotations = map[string]string{compv1alpha1.RemediationObjectDependencyAnnotation: `[{"apiVersion":"v1","kind":"ConfigMap","name":"other-cm","namespace":"other-ns"}]`}
