@@ -126,6 +126,14 @@ func (r *ReconcileComplianceRemediation) Reconcile(ctx context.Context, request 
 		r.Metrics.IncComplianceRemediationStatus(rCopy.Name, rCopy.Status)
 		return reconcile.Result{}, nil
 	}
+	// Check the authorization before anything that mutates the remediation:
+	// the outdated-label removal below must not run for a namespace that
+	// isn't authorized, or the remediation keeps its state but loses the
+	// label a list by that label selects it with.
+	if !common.IsNamespaceAuthorized(remediationInstance.Namespace) {
+		return reconcile.Result{}, r.reportNotAuthorized(remediationInstance)
+	}
+
 	if isNoLongerOutdated(remediationInstance) {
 		reqLogger.Info("Updating remediation cause it's no longer outdated")
 		rCopy := remediationInstance.DeepCopy()
@@ -135,10 +143,6 @@ func (r *ReconcileComplianceRemediation) Reconcile(ctx context.Context, request 
 			return reconcile.Result{}, fmt.Errorf("removing outdated label: %w", updateErr)
 		}
 		return reconcile.Result{}, nil
-	}
-
-	if !common.IsNamespaceAuthorized(remediationInstance.Namespace) {
-		return reconcile.Result{}, r.reportNotAuthorized(remediationInstance)
 	}
 
 	if remediationInstance.Spec.Current.Object == nil {
