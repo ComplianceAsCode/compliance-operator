@@ -10,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -49,7 +50,7 @@ func reconcileTenantBundle(t *testing.T, spec compliancev1alpha1.ProfileBundleSp
 		WithStatusSubresource(tenantBundle).
 		WithRuntimeObjects(opBundle, tenantBundle).
 		Build()
-	r := &ReconcileProfileBundle{Client: client, Scheme: cscheme, reader: client}
+	r := &ReconcileProfileBundle{Client: client, Scheme: cscheme, reader: client, Recorder: record.NewFakeRecorder(10)}
 
 	key := types.NamespacedName{Name: tenantBundle.Name, Namespace: tenantBundle.Namespace}
 	if _, err := r.Reconcile(context.TODO(), reconcile.Request{NamespacedName: key}); err != nil {

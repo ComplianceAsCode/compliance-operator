@@ -36,3 +36,12 @@ func TestNotAuthorizedMessage(t *testing.T) {
 		}
 	}
 }
+
+func TestNotAuthorizedMessageSaysHow(t *testing.T) {
+	msg := NotAuthorizedMessage("Applying remediations", "team-a")
+	for _, want := range []string{"team-a", AuthorizedNamespacesEnv, "Subscription", `spec.config.env: [{name: AUTHORIZED_NAMESPACES, value: "team-a"}]`} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("message %q lacks %q", msg, want)
+		}
+	}
+}

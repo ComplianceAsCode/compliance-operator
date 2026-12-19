@@ -32,6 +32,7 @@ func IsNamespaceAuthorized(ns string) bool {
 // NotAuthorizedMessage explains that action needs the namespace to be
 // authorized.
 func NotAuthorizedMessage(action, ns string) string {
-	return fmt.Sprintf("%s in namespace %s requires authorization: add the namespace to the %s environment variable of the Compliance Operator",
-		action, ns, AuthorizedNamespacesEnv)
+	return fmt.Sprintf("%s in namespace %s requires authorization: add %s to the %s environment variable of the Compliance Operator, "+
+		"for example in its Subscription: spec.config.env: [{name: %s, value: %q}]",
+		action, ns, ns, AuthorizedNamespacesEnv, AuthorizedNamespacesEnv, ns)
 }

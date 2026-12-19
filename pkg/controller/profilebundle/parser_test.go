@@ -2,6 +2,7 @@ package profilebundle
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -9,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -26,7 +28,7 @@ func newBundleReconciler(t *testing.T, objs ...client.Object) *ReconcileProfileB
 	}
 	c := fake.NewClientBuilder().WithScheme(cscheme).WithStatusSubresource(&compliancev1alpha1.ProfileBundle{}).
 		WithObjects(objs...).Build()
-	return &ReconcileProfileBundle{Client: c, Scheme: cscheme, reader: c}
+	return &ReconcileProfileBundle{Client: c, Scheme: cscheme, reader: c, Recorder: record.NewFakeRecorder(10)}
 }
 
 func opBundle() *compliancev1alpha1.ProfileBundle {
@@ -136,5 +138,28 @@ func TestRefusedBundleKeepsSameNamedWorkload(t *testing.T) {
 	err := r.Client.Get(context.TODO(), types.NamespacedName{Name: workload.Name, Namespace: workload.Namespace}, &appsv1.Deployment{})
 	if err != nil {
 		t.Errorf("the operator namespace's parser is gone: %v", err)
+	}
+}
+
+func TestRefusedBundleWarnsOnce(t *testing.T) {
+	t.Setenv(common.AuthorizedNamespacesEnv, "")
+	tenant := &compliancev1alpha1.ProfileBundle{
+		ObjectMeta: metav1.ObjectMeta{Name: "custom", Namespace: "tenant-ns", Finalizers: []string{compliancev1alpha1.ProfileBundleFinalizer}},
+		Spec:       compliancev1alpha1.ProfileBundleSpec{ContentImage: "registry.example.com/other:latest", ContentFile: "other-ds.xml"},
+		Status:     compliancev1alpha1.ProfileBundleStatus{DataStreamStatus: compliancev1alpha1.DataStreamPending},
+	}
+	r := newBundleReconciler(t, opBundle(), tenant)
+	key := types.NamespacedName{Name: tenant.Name, Namespace: tenant.Namespace}
+	for i := 0; i < 3; i++ {
+		if _, err := r.Reconcile(context.TODO(), reconcile.Request{NamespacedName: key}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	events := r.Recorder.(*record.FakeRecorder).Events
+	if n := len(events); n != 1 {
+		t.Fatalf("want 1 event, got %d", n)
+	}
+	if e := <-events; !strings.Contains(e, "ProfileBundleNotAuthorized") || !strings.Contains(e, common.AuthorizedNamespacesEnv) {
+		t.Errorf("unexpected event %q", e)
 	}
 }

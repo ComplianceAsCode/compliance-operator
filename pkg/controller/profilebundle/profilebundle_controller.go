@@ -31,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -59,6 +60,7 @@ func newReconciler(mgr manager.Manager, met *metrics.Metrics, si utils.CtlplaneS
 		Client:         mgr.GetClient(),
 		Scheme:         mgr.GetScheme(),
 		reader:         mgr.GetAPIReader(),
+		Recorder:       mgr.GetEventRecorderFor("profilebundlectrl"),
 		Metrics:        met,
 		schedulingInfo: si,
 	}
@@ -81,9 +83,10 @@ type ReconcileProfileBundle struct {
 	reader client.Reader
 	// This Client, initialized using mgr.Client() above, is a split Client
 	// that reads objects from the cache and writes to the apiserver
-	Client  client.Client
-	Scheme  *runtime.Scheme
-	Metrics *metrics.Metrics
+	Client   client.Client
+	Scheme   *runtime.Scheme
+	Recorder record.EventRecorder
+	Metrics  *metrics.Metrics
 	// helps us schedule platform scans on the nodes labeled for the
 	// compliance operator's control plane
 	schedulingInfo utils.CtlplaneSchedulingInfo
@@ -346,6 +349,7 @@ func (r *ReconcileProfileBundle) refuseBundle(pb *compliancev1alpha1.ProfileBund
 		return retry, nil
 	}
 	logger.Info("Not parsing the ProfileBundle", "reason", msg)
+	r.Recorder.Event(pb, corev1.EventTypeWarning, "ProfileBundleNotAuthorized", msg)
 	if err := r.deleteWorkload(pb); err != nil {
 		return reconcile.Result{}, err
 	}
