@@ -312,7 +312,10 @@ func TestRemediationWithUnsetValueNeedsReview(t *testing.T) {
 // TestVariableTemplate runs in parallel with the lane tests. Its remediation
 // and the restore that follows roll out kube-apiserver, which takes over ten
 // minutes and which the test waits for when it ends. The lane tests don't
-// read the APIServer config and don't touch the control plane nodes.
+// read the APIServer config and don't touch the control plane nodes, but
+// their API requests can fail for a moment while kube-apiserver rolls out.
+// The framework's wait helpers retry those; if a lane test fails on an API
+// error, check whether this test's rollout was running at the time.
 func TestVariableTemplate(t *testing.T) {
 	t.Parallel()
 	f := framework.Global
@@ -356,8 +359,9 @@ func TestVariableTemplate(t *testing.T) {
 		t.Fatalf("expected rule %s not found", requiredRuleName)
 	}
 
-	suiteName := "audit-profile-set-test"
-	scanName := "audit-profile-set-test"
+	suiteName := framework.GetObjNameFromTest(t)
+	// The binding names the scan of a TailoredProfile after the profile.
+	scanName := suiteName
 
 	tp := &compv1alpha1.TailoredProfile{
 		ObjectMeta: metav1.ObjectMeta{
@@ -428,7 +432,7 @@ func TestVariableTemplate(t *testing.T) {
 	// We need to check that the remediation is auto-applied. It changes the
 	// APIServer config and no node, so there is no node rollout to wait for,
 	// and waiting for every node would wait for the lane tests' reboots.
-	remName := "audit-profile-set-test-audit-profile-set"
+	remName := fmt.Sprintf("%s-%s", scanName, requiredRule)
 	if err := f.WaitForRemediationState(remName, f.OperatorNamespace, compv1alpha1.RemediationApplied); err != nil {
 		t.Fatal(err)
 	}

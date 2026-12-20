@@ -223,6 +223,10 @@ func assertComplianceStateMetricEventually(f *framework.Framework, metric string
 // which runs with the parallel tests.
 func TestPrometheusRuleComplianceAlert(t *testing.T) {
 	f := framework.Global
+	// The test runs alone, so it never waits for this lock. It holds it as
+	// every test that binds a shipped profile by name does: when it ends, it
+	// waits for its ocp4-pci-dss scan to be gone, so a later test that binds
+	// the profile doesn't adopt that scan.
 	f.HoldScanLocks(t, "ocp4-pci-dss")
 
 	bindingName := "pci-test"
