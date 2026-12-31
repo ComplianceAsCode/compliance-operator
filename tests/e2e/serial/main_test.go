@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -2867,185 +2868,72 @@ func runOCandGetOutput(args []string) (string, error) {
 	return string(out), nil
 }
 
-// verifyMustGatherContents verifies the expected files and directories are present in the must-gather output
+// findGatherRoot locates the directory that holds the inspect tree. oc adm
+// must-gather copies /must-gather into a subdirectory named after the image,
+// and that copy is what contains namespaces/.
+func findGatherRoot(dir string, depth int) (string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() && entry.Name() == "namespaces" {
+			return dir, nil
+		}
+	}
+	if depth == 0 {
+		return "", fmt.Errorf("namespaces directory not found under %s", dir)
+	}
+	var lastErr error
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		found, ferr := findGatherRoot(filepath.Join(dir, entry.Name()), depth-1)
+		if ferr == nil {
+			return found, nil
+		}
+		lastErr = ferr
+	}
+	if lastErr != nil {
+		return "", lastErr
+	}
+	return "", fmt.Errorf("namespaces directory not found under %s", dir)
+}
+
+// verifyMustGatherContents verifies the gather wrote the standard inspect
+// layout: namespaced objects under namespaces/<ns>/<group>/<plural>.yaml.
 func verifyMustGatherContents(mustGatherDir, namespace string, t *testing.T) int {
 	failureCount := 0
 
 	log.Printf("Verifying must-gather contents in %s", mustGatherDir)
 
-	// Check if the directory has subdirectories (must-gather creates a timestamp directory)
-	entries, err := os.ReadDir(mustGatherDir)
+	root, err := findGatherRoot(mustGatherDir, 4)
 	if err != nil {
-		t.Logf("Failed to read must-gather directory: %v", err)
-		failureCount++
-		return failureCount
+		t.Logf("Failed to locate must-gather resource root: %v", err)
+		return 1
 	}
+	log.Printf("Must-gather resource root: %s", root)
 
-	if len(entries) == 0 {
-		t.Logf("Must-gather directory is empty")
-		failureCount++
-		return failureCount
+	required := []string{
+		fmt.Sprintf("namespaces/%s/core/pods.yaml", namespace),
+		fmt.Sprintf("namespaces/%s/core/configmaps.yaml", namespace),
+		fmt.Sprintf("namespaces/%s/compliance.openshift.io/compliancescans.yaml", namespace),
+		fmt.Sprintf("namespaces/%s/compliance.openshift.io/compliancesuites.yaml", namespace),
+		fmt.Sprintf("namespaces/%s/compliance.openshift.io/compliancecheckresults.yaml", namespace),
+		"cluster-scoped-resources/apiextensions.k8s.io/customresourcedefinitions/compliancescans.compliance.openshift.io.yaml",
 	}
-
-	// must-gather creates a timestamped directory (e.g., must-gather.local.123456)
-	// We need to find it first
-	var timestampDir string
-	for _, entry := range entries {
-		if entry.IsDir() {
-			timestampDir = fmt.Sprintf("%s/%s", mustGatherDir, entry.Name())
-			log.Printf("Found timestamped directory: %s", entry.Name())
-			break
-		}
-	}
-
-	if timestampDir == "" {
-		t.Logf("Could not find timestamped must-gather directory")
-		failureCount++
-		return failureCount
-	}
-
-	// List all directories in timestamped directory for debugging
-	timestampEntries, err := os.ReadDir(timestampDir)
-	if err == nil {
-		log.Printf("Contents of timestamped directory:")
-		for _, entry := range timestampEntries {
-			if entry.IsDir() {
-				log.Printf("  - %s (directory)", entry.Name())
-			} else {
-				log.Printf("  - %s (file)", entry.Name())
-			}
-		}
-	}
-
-	// The must-gather data is written directly to the timestamped directory
-	// Verify compliance operator namespace directory exists
-	complianceNamespaceDir := fmt.Sprintf("%s/%s", timestampDir, namespace)
-	if _, err := os.Stat(complianceNamespaceDir); os.IsNotExist(err) {
-		t.Logf("namespace directory %s not found at %s", namespace, complianceNamespaceDir)
-		failureCount++
-		return failureCount
-	}
-
-	log.Printf("Found namespace directory: %s", namespace)
-
-	// List all directories in compliance operator namespace for debugging
-	complianceEntries, err := os.ReadDir(complianceNamespaceDir)
-	if err == nil {
-		log.Printf("Contents of %s namespace directory:", namespace)
-		for _, entry := range complianceEntries {
-			if entry.IsDir() {
-				log.Printf("  - %s (directory)", entry.Name())
-			} else {
-				log.Printf("  - %s (file)", entry.Name())
-			}
-		}
-	}
-
-	// Verify essential subdirectories exist
-	// Note: The gather script currently hardcodes "openshift-compliance" for pods/configmaps
-	// (see gather_compliance lines 49-67), so we check there regardless of actual operator namespace
-	// TODO: This should be fixed in the gather script to use the actual operator namespace
-	essentialDirs := []string{"pods", "configmaps"}
-	openshiftComplianceDir := fmt.Sprintf("%s/openshift-compliance", timestampDir)
-	for _, dir := range essentialDirs {
-		dirPath := fmt.Sprintf("%s/%s", openshiftComplianceDir, dir)
-		if _, err := os.Stat(dirPath); os.IsNotExist(err) {
-			t.Logf("Expected directory %s not found in openshift-compliance", dir)
+	for _, rel := range required {
+		path := filepath.Join(root, rel)
+		if _, err := os.Stat(path); err != nil {
+			t.Logf("Expected must-gather file %s not found", path)
 			failureCount++
-		} else {
-			log.Printf("Found %s directory in openshift-compliance", dir)
+			continue
 		}
-	}
-
-	// Check for compliance CRD directories (all should exist since we're using a ScanSettingBinding)
-	// Note: These are created by the gather script at lines 8-20 of gather_compliance
-	// They are only present if there are actual CRD instances in the namespace
-	complianceCRDs := []string{
-		"compliancescans.compliance.openshift.io",
-		"compliancesuites.compliance.openshift.io",
-		"compliancecheckresults.compliance.openshift.io",
-	}
-
-	// Search for CRD directories in multiple locations
-	// The gather script may place them in different directories depending on the environment
-	foundCRDs := searchCRDDirectories(complianceCRDs, complianceNamespaceDir, timestampDir, namespace)
-
-	// Log results
-	if len(foundCRDs) < len(complianceCRDs) {
-		missingCRDs := []string{}
-		for _, crd := range complianceCRDs {
-			if !foundCRDs[crd] {
-				missingCRDs = append(missingCRDs, crd)
-			}
-		}
-		t.Logf("ERROR: Not all compliance CRD directories found. Missing: %v", missingCRDs)
-		t.Logf("Found: %d/%d CRD directories", len(foundCRDs), len(complianceCRDs))
-		t.Logf("This indicates the gather script failed to collect CRD data - check gather.logs")
-		log.Printf("ERROR: Missing CRD directories %v - this is a must-gather bug", missingCRDs)
-		failureCount++
+		log.Printf("Found %s", rel)
 	}
 
 	return failureCount
-}
-
-// searchCRDDirectories searches for CRD directories in multiple locations and returns a map of found CRDs.
-// It searches in order: compliance namespace dir, parent timestamp dir, other namespace dirs.
-// Returns early once all CRDs are found to optimize performance.
-func searchCRDDirectories(crdNames []string, complianceNamespaceDir, timestampDir, namespace string) map[string]bool {
-	foundCRDs := make(map[string]bool)
-	searchLocations := []struct {
-		name        string
-		getPathFunc func(string) []string
-	}{
-		{
-			name: "compliance namespace directory",
-			getPathFunc: func(crd string) []string {
-				return []string{fmt.Sprintf("%s/%s", complianceNamespaceDir, crd)}
-			},
-		},
-		{
-			name: "parent timestamp directory",
-			getPathFunc: func(crd string) []string {
-				return []string{fmt.Sprintf("%s/%s", timestampDir, crd)}
-			},
-		},
-		{
-			name: "other namespace directories",
-			getPathFunc: func(crd string) []string {
-				var paths []string
-				if entries, err := os.ReadDir(timestampDir); err == nil {
-					for _, entry := range entries {
-						if entry.IsDir() && entry.Name() != namespace && entry.Name() != "gather.logs" {
-							paths = append(paths, fmt.Sprintf("%s/%s/%s", timestampDir, entry.Name(), crd))
-						}
-					}
-				}
-				return paths
-			},
-		},
-	}
-
-	for _, location := range searchLocations {
-		if len(foundCRDs) == len(crdNames) {
-			break // All CRDs found, no need to continue searching
-		}
-
-		for _, crd := range crdNames {
-			if foundCRDs[crd] {
-				continue // Already found this CRD
-			}
-
-			for _, path := range location.getPathFunc(crd) {
-				if _, err := os.Stat(path); err == nil {
-					log.Printf("Found CRD directory in %s: %s", location.name, crd)
-					foundCRDs[crd] = true
-					break
-				}
-			}
-		}
-	}
-
-	return foundCRDs
 }
 
 func TestResultServerNodeSelectorMaster(t *testing.T) {
