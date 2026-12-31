@@ -3,6 +3,7 @@ package compliancesuite
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	compv1alpha1 "github.com/ComplianceAsCode/compliance-operator/pkg/apis/compliance/v1alpha1"
@@ -147,6 +148,12 @@ func (r *ReconcileComplianceSuite) Reconcile(ctx context.Context, request reconc
 		// return immediately and don't schedule nor reconcile scans
 		return reconcile.Result{}, r.issueValidationError(suite, errorMsg, reqLogger)
 	}
+	// The suite may have been invalid before, e.g. until its namespace got authorized.
+	if strings.HasPrefix(suite.Status.ErrorMessage, suiteInvalidPrefix) {
+		sCopy := suite.DeepCopy()
+		sCopy.Status.ErrorMessage = ""
+		return reconcile.Result{}, r.Client.Status().Update(context.TODO(), sCopy)
+	}
 
 	if suite.Status.Conditions.GetCondition("Processing") == nil {
 		sCopy := suite.DeepCopy()
@@ -215,11 +222,18 @@ func (r *ReconcileComplianceSuite) validateSuite(suite *compv1alpha1.ComplianceS
 	if isValid, errorMsg := r.validateSchedule(suite); !isValid {
 		return isValid, errorMsg
 	}
+	// Don't scan for a suite that would apply remediations by itself until its
+	// namespace is authorized.
+	if suite.Spec.AutoApplyRemediations && !common.IsNamespaceAuthorized(suite.Namespace) {
+		return false, common.NotAuthorizedMessage("Applying remediations automatically", suite.Namespace)
+	}
 	return true, ""
 }
 
+const suiteInvalidPrefix = "Suite was invalid: "
+
 func (r *ReconcileComplianceSuite) issueValidationError(suite *compv1alpha1.ComplianceSuite, errorMsg string, logger logr.Logger) error {
-	enhancedMessage := fmt.Sprintf("Suite was invalid: %s", errorMsg)
+	enhancedMessage := suiteInvalidPrefix + errorMsg
 	logger.Info(enhancedMessage)
 
 	// Issue event
@@ -280,6 +294,7 @@ func (r *ReconcileComplianceSuite) reconcileScans(suite *compv1alpha1.Compliance
 	scanList := &compv1alpha1.ComplianceScanList{}
 	listOpts := client.ListOptions{
 		LabelSelector: labels.SelectorFromSet(labels.Set{compv1alpha1.SuiteLabel: suite.Name}),
+		Namespace:     suite.Namespace,
 	}
 	if err := r.Client.List(context.TODO(), scanList, &listOpts); err != nil {
 		return false, err
@@ -409,7 +424,7 @@ func (r *ReconcileComplianceSuite) generateEventsForSuite(suite *compv1alpha1.Co
 			compv1alpha1.ComplianceCheckInconsistentLabel)
 	}
 
-	err, haveOutdatedRems := utils.HaveOutdatedRemediations(r.Client)
+	err, haveOutdatedRems := utils.HaveOutdatedRemediations(r.Client, suite.Namespace)
 	if err != nil {
 		logger.Info("Could not check if there exist any obsolete remediations", "Suite.Name", suite.Name)
 	}
@@ -441,6 +456,7 @@ func (r *ReconcileComplianceSuite) addScanStatus(suite *compv1alpha1.ComplianceS
 func launchScanForSuite(r *ReconcileComplianceSuite, suite *compv1alpha1.ComplianceSuite, scanWrap *compv1alpha1.ComplianceScanSpecWrapper, logger logr.Logger) error {
 	scanProfile := scanWrap.Profile
 	profileUniqueID := ""
+	profileName := ""
 	if scanWrap.TailoringConfigMap != nil || scanWrap.ComplianceScanSpec.ScannerType == compv1alpha1.ScannerTypeCEL {
 		profileUniqueID = xccdf.GetProfileUniqueIDFromTP(scanWrap.Profile)
 	} else {
@@ -453,13 +469,14 @@ func launchScanForSuite(r *ReconcileComplianceSuite, suite *compv1alpha1.Complia
 			if profile.ID == scanProfile {
 				if scanWrap.Name == utils.GetScanNameFromProfile(profile.Name, scanWrap.NodeSelector) {
 					profileUniqueID = profile.GetLabels()[compv1alpha1.ProfileGuidLabel]
+					profileName = profile.Name
 					break
 				}
 			}
 		}
 	}
 
-	scan := newScanForSuite(suite, scanWrap, profileUniqueID)
+	scan := newScanForSuite(suite, scanWrap, profileUniqueID, profileName)
 	if scan == nil {
 		return fmt.Errorf("cannot create ComplianceScan for %s:%s", suite.Name, scanWrap.Name)
 	}
@@ -481,12 +498,18 @@ func launchScanForSuite(r *ReconcileComplianceSuite, suite *compv1alpha1.Complia
 	return nil
 }
 
-func newScanForSuite(suite *compv1alpha1.ComplianceSuite, scanWrap *compv1alpha1.ComplianceScanSpecWrapper, profileUniqueID string) *compv1alpha1.ComplianceScan {
+func newScanForSuite(suite *compv1alpha1.ComplianceSuite, scanWrap *compv1alpha1.ComplianceScanSpecWrapper, profileUniqueID, profileName string) *compv1alpha1.ComplianceScan {
 	scan := compv1alpha1.ComplianceScanFromWrapper(scanWrap)
-	scan.SetLabels(map[string]string{
+	scanLabels := map[string]string{
 		compv1alpha1.SuiteLabel:       suite.Name,
 		compv1alpha1.ProfileGuidLabel: profileUniqueID,
-	})
+	}
+	// Bundles with the same content have Profiles with the same GUID, so
+	// the Profile's name is what traces the scan to its bundle.
+	if profileName != "" {
+		scanLabels[compv1alpha1.ProfileNameLabel] = profileName
+	}
+	scan.SetLabels(scanLabels)
 
 	scan.SetNamespace(suite.Namespace)
 	return scan
@@ -499,6 +522,13 @@ func (r *ReconcileComplianceSuite) reconcileRemediations(suite *compv1alpha1.Com
 	if !suite.ShouldApplyRemediations() {
 		return reconcile.Result{}, nil
 	}
+	// validateSuite already holds back auto-apply; this covers the
+	// apply-remediations annotation.
+	if !common.IsNamespaceAuthorized(suite.Namespace) {
+		r.Recorder.Event(suite, corev1.EventTypeWarning, "RemediationsNotAuthorized",
+			common.NotAuthorizedMessage("Applying remediations", suite.Namespace))
+		return reconcile.Result{}, nil
+	}
 
 	// Get all the remediations
 	remList := &compv1alpha1.ComplianceRemediationList{}
@@ -506,6 +536,7 @@ func (r *ReconcileComplianceSuite) reconcileRemediations(suite *compv1alpha1.Com
 	affectedMcfgPools := map[string]*mcfgv1.MachineConfigPool{}
 	listOpts := client.ListOptions{
 		LabelSelector: labels.SelectorFromSet(labels.Set{compv1alpha1.SuiteLabel: suite.Name}),
+		Namespace:     suite.Namespace,
 	}
 
 	if err := r.Client.List(context.TODO(), remList, &listOpts); err != nil {

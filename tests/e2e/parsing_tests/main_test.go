@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strings"
 	"testing"
 
 	compv1alpha1 "github.com/ComplianceAsCode/compliance-operator/pkg/apis/compliance/v1alpha1"
@@ -462,92 +463,475 @@ func TestParsingErrorRestartsParserInitContainer(t *testing.T) {
 	}
 }
 
-// CRITICAL: Default ocp4 ProfileBundle must be restored after operator reconciliation; otherwise default install is broken.
-func TestProfileBundleDefaultIsKept(t *testing.T) {
+func TestProfileBundleXCCDFGroupsAnnotation(t *testing.T) {
+	t.Parallel()
 	f := framework.Global
-	var (
-		otherImage = fmt.Sprintf("%s:%s", brokenContentImagePath, "proff_diff_baseline")
-		bctx       = context.Background()
+
+	pbName := framework.GetObjNameFromTest(t)
+	pb, err := f.CreateProfileBundle(pbName, contentImagePath, framework.RhcosContentFile)
+	if err != nil {
+		t.Fatalf("failed to create ProfileBundle: %s", err)
+	}
+	defer f.Client.Delete(context.TODO(), pb)
+
+	if err := f.WaitForProfileBundleStatus(pbName, compv1alpha1.DataStreamValid); err != nil {
+		t.Fatalf("failed waiting for the ProfileBundle to become available: %s", err)
+	}
+
+	// Get the updated ProfileBundle to check annotations
+	updatedPb := &compv1alpha1.ProfileBundle{}
+	if err := f.Client.Get(context.TODO(), types.NamespacedName{Name: pbName, Namespace: f.OperatorNamespace}, updatedPb); err != nil {
+		t.Fatalf("failed to get ProfileBundle %s: %s", pbName, err)
+	}
+
+	annotations := updatedPb.GetAnnotations()
+	if annotations == nil {
+		t.Fatalf("ProfileBundle %s has no annotations", pbName)
+	}
+
+	groupsAnnotation, exists := annotations[compv1alpha1.XCCDFGroupsAnnotation]
+	if !exists {
+		t.Fatalf("ProfileBundle %s is missing the %s annotation", pbName, compv1alpha1.XCCDFGroupsAnnotation)
+	}
+
+	if groupsAnnotation == "" {
+		t.Fatalf("ProfileBundle %s has empty %s annotation", pbName, compv1alpha1.XCCDFGroupsAnnotation)
+	}
+
+	// Verify it's a comma-separated list with at least one group
+	groups := strings.Split(groupsAnnotation, ",")
+	if len(groups) == 0 {
+		t.Fatalf("ProfileBundle %s has no groups in %s annotation", pbName, compv1alpha1.XCCDFGroupsAnnotation)
+	}
+
+	t.Logf("ProfileBundle %s has %d XCCDF groups", pbName, len(groups))
+}
+
+func TestInvalidBundleWithUnexistentRef(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+	const (
+		unexistentImage = "bad-namespace/bad-image:latest"
 	)
 
-	ocpPb, err := f.GetReadyProfileBundle("ocp4", f.OperatorNamespace)
+	pbName := framework.GetObjNameFromTest(t)
+	pb, err := f.CreateProfileBundle(pbName, unexistentImage, framework.RhcosContentFile)
 	if err != nil {
-		t.Fatalf("failed to get ocp4 ProfileBundle: %s", err)
+		t.Fatalf("failed to create ProfileBundle %s: %s", pbName, err)
+	}
+	defer f.Client.Delete(context.TODO(), pb)
+
+	if err := f.WaitForProfileBundleStatus(pbName, compv1alpha1.DataStreamInvalid); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInvalidBundleWithNoTag(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+	const (
+		noTagImage = "bad-namespace/bad-image"
+	)
+
+	pbName := framework.GetObjNameFromTest(t)
+
+	pb, err := f.CreateProfileBundle(pbName, noTagImage, framework.RhcosContentFile)
+	if err != nil {
+		t.Fatalf("failed to create ProfileBundle %s: %s", pbName, err)
+	}
+	defer f.Client.Delete(context.TODO(), pb)
+
+	if err := f.WaitForProfileBundleStatus(pbName, compv1alpha1.DataStreamInvalid); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRulesAreClassifiedAppropriately(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+	for _, expected := range []struct {
+		RuleName  string
+		CheckType string
+	}{
+		{
+			"ocp4-configure-network-policies-namespaces",
+			compv1alpha1.CheckTypePlatform,
+		},
+		{
+			"ocp4-directory-access-var-log-kube-audit",
+			compv1alpha1.CheckTypeNode,
+		},
+		{
+			"ocp4-general-apply-scc",
+			compv1alpha1.CheckTypeNone,
+		},
+		{
+			"ocp4-kubelet-enable-protect-kernel-sysctl",
+			compv1alpha1.CheckTypeNode,
+		},
+	} {
+		targetRule := &compv1alpha1.Rule{}
+		key := types.NamespacedName{
+			Name:      expected.RuleName,
+			Namespace: f.OperatorNamespace,
+		}
+
+		if err := f.Client.Get(context.TODO(), key, targetRule); err != nil {
+			t.Fatalf("failed to get rule %s: %s", targetRule.Name, err)
+		}
+
+		if targetRule.CheckType != expected.CheckType {
+			log.Printf("Expected rule '%s' to be of type '%s'. Instead was: '%s'",
+				expected.RuleName, expected.CheckType, targetRule.CheckType)
+		}
+	}
+}
+
+func TestRuleHasProfileAnnotation(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+	const requiredRule = "ocp4-file-groupowner-worker-kubeconfig"
+	const expectedRuleProfileAnnotation = "ocp4-pci-dss-node,ocp4-moderate-node,ocp4-nerc-cip-node,ocp4-cis-node,ocp4-high-node"
+	err, found := f.DoesRuleExist(f.OperatorNamespace, requiredRule)
+	if err != nil {
+		t.Fatal(err)
+	} else if !found {
+		t.Fatalf("Expected rule %s not found", requiredRule)
 	}
 
-	origImage := ocpPb.Spec.ContentImage
+	// Check if requiredRule has the correct profile annotation
+	rule := &compv1alpha1.Rule{}
+	err = f.Client.Get(context.TODO(), types.NamespacedName{
+		Name:      requiredRule,
+		Namespace: f.OperatorNamespace,
+	}, rule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedProfiles := strings.Split(expectedRuleProfileAnnotation, ",")
+	for _, profileName := range expectedProfiles {
+		if !f.AssertProfileInRuleAnnotation(rule, profileName) {
+			t.Fatalf("expected to find profile %s in rule %s", profileName, rule.Name)
+		}
+	}
+}
 
-	ocpPbCopy := ocpPb.DeepCopy()
-	ocpPbCopy.Spec.ContentImage = otherImage
-	ocpPbCopy.Spec.ContentFile = framework.RhcosContentFile
-	if updateErr := f.Client.Update(bctx, ocpPbCopy); updateErr != nil {
-		t.Fatalf("failed to update default ocp4 profile: %s", updateErr)
+// TestRuleVariableAnnotation tests that rules with variables have the correct annotation
+func TestRuleVariableAnnotation(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+
+	// Test cases for rules that should have variable annotations
+	testCases := []struct {
+		ruleName         string
+		expectedVariable string
+		description      string
+	}{
+		{
+			ruleName:         "ocp4-configure-network-policies-namespaces",
+			expectedVariable: "var-network-policies-namespaces-exempt-regex",
+			description:      "Network policies namespace exemption variable",
+		},
+		{
+			ruleName:         "ocp4-resource-requests-limits-in-statefulset",
+			expectedVariable: "var-statefulset-limit-namespaces-exempt-regex",
+			description:      "StatefulSet resource limit namespace exemption variable",
+		},
+		{
+			ruleName:         "ocp4-api-server-request-timeout",
+			expectedVariable: "var-api-min-request-timeout",
+			description:      "API server request timeout variable",
+		},
 	}
 
-	if err := f.WaitForProfileBundleStatus("ocp4", compv1alpha1.DataStreamPending); err != nil {
-		t.Fatalf("ocp4 update didn't trigger a PENDING state: %s", err)
+	for _, tc := range testCases {
+		tc := tc // capture range variable
+		t.Run(tc.ruleName, func(t *testing.T) {
+			// Get the rule
+			rule := &compv1alpha1.Rule{}
+			err := f.Client.Get(context.TODO(), types.NamespacedName{
+				Name:      tc.ruleName,
+				Namespace: f.OperatorNamespace,
+			}, rule)
+			if err != nil {
+				t.Fatalf("Failed to get rule %s: %v", tc.ruleName, err)
+			}
+
+			// Check that the rule has the variable annotation
+			variableAnnotation, exists := rule.Annotations[compv1alpha1.RuleVariableAnnotationKey]
+			if !exists {
+				t.Fatalf("Rule %s is missing the %s annotation. This is a regression of CMP-3582",
+					tc.ruleName, compv1alpha1.RuleVariableAnnotationKey)
+			}
+
+			// Verify the annotation contains the expected variable
+			if variableAnnotation != tc.expectedVariable {
+				t.Fatalf("Rule %s has incorrect variable annotation.\nExpected: %s\nGot: %s\nDescription: %s",
+					tc.ruleName, tc.expectedVariable, variableAnnotation, tc.description)
+			}
+
+			if tc.expectedVariable == "var-api-min-request-timeout" {
+				prefix, _, ok := strings.Cut(tc.ruleName, "-")
+				if !ok {
+					t.Fatalf("rule name %q has no product prefix", tc.ruleName)
+				}
+				variableCRName := prefix + "-" + tc.expectedVariable
+				v := &compv1alpha1.Variable{}
+				err = f.Client.Get(context.TODO(), types.NamespacedName{
+					Name:      variableCRName,
+					Namespace: f.OperatorNamespace,
+				}, v)
+				if err != nil {
+					t.Fatalf("Failed to get Variable %s: %v", variableCRName, err)
+				}
+				const wantDefault = "3600"
+				if v.Value != wantDefault {
+					t.Fatalf("Variable %s default Value: want %q, got %q", variableCRName, wantDefault, v.Value)
+				}
+				t.Logf("Variable %s has expected default value %s", variableCRName, wantDefault)
+			}
+
+			t.Logf("Rule %s correctly has variable annotation: %s", tc.ruleName, tc.expectedVariable)
+		})
+	}
+}
+
+// TestMultipleProfileBundlesWithTailoredProfiles tests that the profileparser can handle
+// multiple ProfileBundles being parsed concurrently without corrupting each other or the
+// default bundles, and that scans using TailoredProfiles from each bundle complete successfully.
+func TestMultipleProfileBundlesWithTailoredProfiles(t *testing.T) {
+	f := framework.Global
+	var (
+		pb1Image = fmt.Sprintf("%s:%s", brokenContentImagePath, "proff_diff_baseline")
+		pb2Image = fmt.Sprintf("%s:%s", brokenContentImagePath, "proff_diff_mod")
+	)
+
+	// Use a short base name so that derived scan/service names stay under the 63-char DNS label limit.
+	// The longest name is the result server service: {tpName}-{role}-rs.
+	baseName := "multi-pb"
+
+	// Create both ProfileBundles before waiting, so the operator parses them concurrently
+	pb1Name := baseName + "-pb1"
+	pb1, err := f.CreateProfileBundle(pb1Name, pb1Image, framework.RhcosContentFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), pb1)
+
+	pb2Name := baseName + "-pb2"
+	pb2, err := f.CreateProfileBundle(pb2Name, pb2Image, framework.RhcosContentFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), pb2)
+
+	// Wait for both ProfileBundles to become valid
+	if err := f.WaitForProfileBundleStatus(pb1Name, compv1alpha1.DataStreamValid); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.WaitForProfileBundleStatus(pb2Name, compv1alpha1.DataStreamValid); err != nil {
+		t.Fatal(err)
 	}
 
-	// Now wait for the processing to finish
+	// Check that default ProfileBundles remain valid after concurrent custom bundle parsing
 	if err := f.WaitForProfileBundleStatus("ocp4", compv1alpha1.DataStreamValid); err != nil {
-		t.Fatalf("ocp4 update didn't trigger a VALID state: %s", err)
+		t.Fatal(err)
+	}
+	if err := f.WaitForProfileBundleStatus("rhcos4", compv1alpha1.DataStreamValid); err != nil {
+		t.Fatal(err)
 	}
 
-	// Delete compliance operator pods
-	// This will trigger a reconciliation of the profile bundle
-	// This is what would happen on an operator update.
-
-	inNs := client.InNamespace(f.OperatorNamespace)
-	withLabel := client.MatchingLabels{
-		"name": "compliance-operator",
+	// Create TailoredProfiles extending from each ProfileBundle using the e8 profile
+	tp1Name := baseName + "-tp1"
+	tp1 := &compv1alpha1.TailoredProfile{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      tp1Name,
+			Namespace: f.OperatorNamespace,
+			Annotations: map[string]string{
+				compv1alpha1.ProductTypeAnnotation: string(compv1alpha1.ScanTypeNode),
+			},
+		},
+		Spec: compv1alpha1.TailoredProfileSpec{
+			Title:       "Test Multiple ProfileBundles - TP1",
+			Description: "TailoredProfile extending from first custom ProfileBundle",
+			Extends:     pb1Name + "-e8",
+			EnableRules: []compv1alpha1.RuleReferenceSpec{
+				{
+					Name:      pb1Name + "-account-disable-post-pw-expiration",
+					Rationale: "Test enabling rule from custom ProfileBundle",
+				},
+			},
+			DisableRules: []compv1alpha1.RuleReferenceSpec{
+				{
+					Name:      pb1Name + "-account-unique-name",
+					Rationale: "Test disabling rule from custom ProfileBundle",
+				},
+			},
+		},
 	}
-	if err := f.Client.DeleteAllOf(bctx, &corev1.Pod{}, inNs, withLabel); err != nil {
-		t.Fatalf("failed to delete compliance-operator pods: %s", err)
+	if err := f.Client.Create(context.TODO(), tp1, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), tp1)
+
+	tp2Name := baseName + "-tp2"
+	tp2 := &compv1alpha1.TailoredProfile{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      tp2Name,
+			Namespace: f.OperatorNamespace,
+			Annotations: map[string]string{
+				compv1alpha1.ProductTypeAnnotation: string(compv1alpha1.ScanTypeNode),
+			},
+		},
+		Spec: compv1alpha1.TailoredProfileSpec{
+			Title:       "Test Multiple ProfileBundles - TP2",
+			Description: "TailoredProfile extending from second custom ProfileBundle",
+			Extends:     pb2Name + "-e8",
+			EnableRules: []compv1alpha1.RuleReferenceSpec{
+				{
+					Name:      pb2Name + "-wireless-disable-in-bios",
+					Rationale: "Test enabling rule from second custom ProfileBundle",
+				},
+			},
+			DisableRules: []compv1alpha1.RuleReferenceSpec{
+				{
+					Name:      pb2Name + "-account-unique-name",
+					Rationale: "Test disabling rule from second custom ProfileBundle",
+				},
+			},
+		},
+	}
+	if err := f.Client.Create(context.TODO(), tp2, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), tp2)
+
+	// Wait for both TailoredProfiles to become ready
+	if err := f.WaitForTailoredProfileStatus(f.OperatorNamespace, tp1Name, compv1alpha1.TailoredProfileStateReady); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.WaitForTailoredProfileStatus(f.OperatorNamespace, tp2Name, compv1alpha1.TailoredProfileStateReady); err != nil {
+		t.Fatal(err)
 	}
 
-	if err := wait.Poll(framework.RetryInterval, framework.Timeout, func() (bool, error) {
-		podList := &corev1.PodList{}
-		if err := f.Client.List(bctx, podList, inNs, withLabel); err != nil {
-			return false, err
-		}
-		if len(podList.Items) > 0 {
-			log.Printf("Waiting for compliance-operator pods to finish deletion (%d remaining)\n", len(podList.Items))
-			return false, nil
-		}
-		return true, nil
-	}); err != nil {
-		t.Fatalf("failed waiting for compliance-operator pods to be deleted: %s", err)
+	// Run scans using both TailoredProfiles to exercise the full workflow
+	ssb1Name := baseName + "-ssb1"
+	ssb1 := &compv1alpha1.ScanSettingBinding{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      ssb1Name,
+			Namespace: f.OperatorNamespace,
+		},
+		Profiles: []compv1alpha1.NamedObjectReference{
+			{
+				APIGroup: "compliance.openshift.io/v1alpha1",
+				Kind:     "TailoredProfile",
+				Name:     tp1Name,
+			},
+		},
+		SettingsRef: &compv1alpha1.NamedObjectReference{
+			APIGroup: "compliance.openshift.io/v1alpha1",
+			Kind:     "ScanSetting",
+			Name:     "default",
+		},
+	}
+	if err := f.Client.Create(context.TODO(), ssb1, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), ssb1)
+
+	ssb2Name := baseName + "-ssb2"
+	ssb2 := &compv1alpha1.ScanSettingBinding{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      ssb2Name,
+			Namespace: f.OperatorNamespace,
+		},
+		Profiles: []compv1alpha1.NamedObjectReference{
+			{
+				APIGroup: "compliance.openshift.io/v1alpha1",
+				Kind:     "TailoredProfile",
+				Name:     tp2Name,
+			},
+		},
+		SettingsRef: &compv1alpha1.NamedObjectReference{
+			APIGroup: "compliance.openshift.io/v1alpha1",
+			Kind:     "ScanSetting",
+			Name:     "default",
+		},
+	}
+	if err := f.Client.Create(context.TODO(), ssb2, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), ssb2)
+
+	// Wait for both suites to complete
+	if err := f.WaitForSuiteScansStatusAnyResult(f.OperatorNamespace, ssb1Name, compv1alpha1.PhaseDone,
+		compv1alpha1.ResultCompliant, compv1alpha1.ResultNonCompliant, compv1alpha1.ResultNotApplicable); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.WaitForSuiteScansStatusAnyResult(f.OperatorNamespace, ssb2Name, compv1alpha1.PhaseDone,
+		compv1alpha1.ResultCompliant, compv1alpha1.ResultNonCompliant, compv1alpha1.ResultNotApplicable); err != nil {
+		t.Fatal(err)
 	}
 
-	err = f.WaitForDeployment("compliance-operator", 1, framework.RetryInterval, framework.Timeout)
+	// Verify default ProfileBundles are still valid after concurrent scans
+	if err := f.WaitForProfileBundleStatus("ocp4", compv1alpha1.DataStreamValid); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.WaitForProfileBundleStatus("rhcos4", compv1alpha1.DataStreamValid); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestScanDeprecatedProfile(t *testing.T) {
+	if *criticalOnly {
+		t.Skip("Skipping non-critical test")
+	}
+
+	t.Parallel()
+	f := framework.Global
+
+	pbName := framework.GetObjNameFromTest(t)
+	baselineImage := fmt.Sprintf("%s:%s", brokenContentImagePath, "deprecated_profile")
+	pb, err := f.CreateProfileBundle(pbName, baselineImage, framework.OcpContentFile)
 	if err != nil {
-		t.Fatalf("failed waiting for compliance-operator to come back up: %s", err)
+		t.Fatalf("failed to create ProfileBundle: %s", err)
+	}
+	// This should get cleaned up at the end of the test
+	defer f.Client.Delete(context.TODO(), pb)
+
+	if err := f.WaitForProfileBundleStatus(pbName, compv1alpha1.DataStreamValid); err != nil {
+		t.Fatalf("failed waiting for the ProfileBundle to become available: %s", err)
 	}
 
-	var lastErr error
-	pbkey := types.NamespacedName{Name: "ocp4", Namespace: f.OperatorNamespace}
-	timeouterr := wait.Poll(framework.RetryInterval, framework.Timeout, func() (bool, error) {
-		pb := &compv1alpha1.ProfileBundle{}
-		if lastErr := f.Client.Get(bctx, pbkey, pb); lastErr != nil {
-			log.Printf("error getting ocp4 PB. Retrying: %s\n", lastErr)
-			return false, nil
-		}
-		if pb.Spec.ContentImage != origImage {
-			log.Printf("ProfileBundle ContentImage not updated yet: Got %s - Expected %s\n", pb.Spec.ContentImage, origImage)
-			return false, nil
-		}
-		log.Printf("ProfileBundle ContentImage up-to-date\n")
-		return true, nil
-	})
-	if lastErr != nil {
-		t.Fatalf("failed waiting for ProfileBundle to update: %s", lastErr)
+	scanName := framework.GetObjNameFromTest(t)
+	testScan := &compv1alpha1.ComplianceScan{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      scanName,
+			Namespace: f.OperatorNamespace,
+		},
+		Spec: compv1alpha1.ComplianceScanSpec{
+			Profile:      "xccdf_org.ssgproject.content_profile_cis-1-4",
+			Content:      framework.OcpContentFile,
+			ContentImage: baselineImage,
+			NodeSelector: map[string]string{"node-role.kubernetes.io/worker": ""},
+			ComplianceScanSettings: compv1alpha1.ComplianceScanSettings{
+				Debug: true,
+			},
+		},
 	}
-	if timeouterr != nil {
-		t.Fatalf("timed out waiting for ProfileBundle to update: %s", timeouterr)
+	// use Context's create helper to create the object and add a cleanup function for the new object
+	if err = f.Client.Create(context.TODO(), testScan, nil); err != nil {
+		t.Fatalf("failed to create scan %s: %s", scanName, err)
+	}
+	defer f.Client.Delete(context.TODO(), testScan)
+
+	// The warning names the deprecated Profile, whose name starts with its
+	// ProfileBundle's: match the end of it.
+	if err = f.WaitForProfileDeprecatedWarning(t, scanName, "-cis-1-4"); err != nil {
+		t.Fatal(err)
 	}
 
-	_, err = f.GetReadyProfileBundle("ocp4", f.OperatorNamespace)
-	if err != nil {
-		t.Fatalf("error getting valid and up-to-date PB: %s", err)
+	if err = f.WaitForScanStatus(f.OperatorNamespace, scanName, compv1alpha1.PhaseDone); err != nil {
+		t.Fatal(err)
 	}
 }

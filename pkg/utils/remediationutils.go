@@ -29,10 +29,12 @@ func IsKubeletConfig(obj *unstructured.Unstructured) bool {
 	return IsKind(obj, "KubeletConfig")
 }
 
-func HaveOutdatedRemediations(client runtimeclient.Client) (error, bool) {
+// HaveOutdatedRemediations tells whether namespace ns has outdated remediations.
+func HaveOutdatedRemediations(client runtimeclient.Client, ns string) (error, bool) {
 	remList := &compv1alpha1.ComplianceRemediationList{}
 	listOpts := runtimeclient.ListOptions{
 		LabelSelector: labels.SelectorFromSet(labels.Set{compv1alpha1.OutdatedRemediationLabel: ""}),
+		Namespace:     ns,
 	}
 
 	if err := client.List(context.TODO(), remList, &listOpts); err != nil {

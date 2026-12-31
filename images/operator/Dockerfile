@@ -1,4 +1,4 @@
-FROM brew.registry.redhat.io/rh-osbs/openshift-golang-builder:v1.25.8 as builder
+FROM registry.redhat.io/openshift/golang-builder:v1.26.10-202610221152.p2.gedd1cdd.assembly.stream.el9 as builder
 
 WORKDIR /go/src/github.com/ComplianceAsCode/compliance-operator
 
@@ -19,7 +19,7 @@ RUN expected=$(awk '/^go / { print $2 }' go.mod) && \
 
 RUN make manager
 
-FROM registry.redhat.io/ubi9/ubi-minimal:latest
+FROM registry.redhat.io/ubi9/ubi-minimal-pqc:latest
 
 RUN microdnf install -y --setopt=tsflags=nodocs tar
 RUN microdnf clean all && rm -rf /var/cache/*
@@ -38,7 +38,7 @@ LABEL \
         com.redhat.component="openshift-compliance-operator-container" \
         io.openshift.maintainer.product="OpenShift Container Platform" \
         io.openshift.maintainer.component="Compliance Operator" \
-        version=1.7.1
+        version=1.11.0-dev
 
 WORKDIR /
 

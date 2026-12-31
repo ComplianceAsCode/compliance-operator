@@ -9,6 +9,8 @@ import (
 	"io"
 	"log"
 	"math"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -41,6 +43,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/util/retry"
 	psapi "k8s.io/pod-security-admission/api"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	dynclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -232,6 +235,9 @@ func (f *Framework) cleanUpProfileBundle(p string) error {
 	}
 	err := f.Client.Delete(context.TODO(), pb)
 	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
 		return fmt.Errorf("failed to delete ProfileBundle%s: %w", p, err)
 	}
 	return nil
@@ -257,6 +263,30 @@ func (f *Framework) createFromYAMLString(y string) error {
 		if err != nil {
 			return err
 		}
+		if u, ok := obj.(*unstructured.Unstructured); ok && u.GetKind() == "Deployment" && u.GetName() == "compliance-operator" {
+			switch {
+			case f.haveSpares:
+				if err := pinToSpares(u); err != nil {
+					return fmt.Errorf("failed to pin the operator to the spare workers: %w", err)
+				}
+				log.Printf("pinning the operator to the spare workers (role %s), which the lane tests don't reboot", SpareRole)
+			case f.pinOperatorToMasters:
+				if err := pinToMasters(u); err != nil {
+					return fmt.Errorf("failed to pin the operator to master nodes: %w", err)
+				}
+				log.Printf("pinning the operator to the master nodes, which the lane tests don't reboot")
+			}
+			if !f.isOnOpenShift() {
+				// The operator's generic platform creates no default
+				// ProfileBundles or metrics, and expects no OpenShift APIs,
+				// which a plain Kubernetes cluster doesn't serve.
+				env := map[string]string{"PLATFORM": "Generic"}
+				if err := injectDeploymentEnv(u, env); err != nil {
+					return fmt.Errorf("failed to set the operator environment: %w", err)
+				}
+				log.Printf("setting the operator environment before it starts: %v", env)
+			}
+		}
 
 		obj.SetNamespace(f.OperatorNamespace)
 		log.Printf("creating %s %s", obj.GetObjectKind().GroupVersionKind().Kind, obj.GetName())
@@ -266,6 +296,71 @@ func (f *Framework) createFromYAMLString(y string) error {
 		}
 	}
 	return nil
+}
+
+// pinToSpares schedules the operator Deployment on the spare workers. Like the
+// masters they never reboot during the run, and the pods the operator starts
+// for scans (aggregators, platform scans, result servers, profile parsers)
+// inherit its node selector. On the spare workers they don't compete with the
+// control plane, which also runs every master-role scan; with many scan tests
+// in parallel the masters otherwise run out of CPU.
+func pinToSpares(u *unstructured.Unstructured) error {
+	return unstructured.SetNestedStringMap(u.Object, utils.GetNodeRoleSelector(SpareRole),
+		"spec", "template", "spec", "nodeSelector")
+}
+
+// pinToMasters schedules the operator Deployment on the control plane, the same
+// way the OLM bundle (CSV) installs it. The e2e manifests leave it unconstrained,
+// so it lands on a worker and is evicted, restarting the operator mid-test,
+// whenever a destructive test reboots that worker.
+func pinToMasters(u *unstructured.Unstructured) error {
+	if err := unstructured.SetNestedStringMap(u.Object, map[string]string{"node-role.kubernetes.io/master": ""},
+		"spec", "template", "spec", "nodeSelector"); err != nil {
+		return err
+	}
+	return unstructured.SetNestedSlice(u.Object, []interface{}{
+		map[string]interface{}{"key": "node-role.kubernetes.io/master", "operator": "Exists", "effect": "NoSchedule"},
+	}, "spec", "template", "spec", "tolerations")
+}
+
+// hasHostedControlPlane reports whether the cluster under test runs its control
+// plane outside the cluster itself, as ROSA HCP and HyperShift hosted clusters
+// do.
+//
+// Such clusters have no master nodes and no Machine Config Operator, so
+// anything that pins workloads to masters, registers MCO types, or builds a
+// MachineConfigPool will not work.
+//
+// The comparison is case-insensitive: the operator spells the platform
+// "HyperShift" (PlatformHyperShift in cmd/manager/operator.go) while the e2e
+// --platform flag is conventionally lowercase.
+func (f *Framework) hasHostedControlPlane() bool {
+	switch strings.ToLower(f.Platform) {
+	case "rosa", "hypershift":
+		return true
+	}
+	return false
+}
+
+// isOnOpenShift reports whether the tests run against an OpenShift cluster.
+// The generic platform (plain Kubernetes clusters, such as the GKE clusters
+// the live tests use) serves none of the OpenShift-only APIs: no OAuth,
+// MachineConfigPool or ImageStream resources, and no built-in SCCs.
+func (f *Framework) isOnOpenShift() bool {
+	return !strings.EqualFold(f.Platform, "generic")
+}
+
+// shouldPinOperatorToMasters reports whether the cluster has master nodes to pin
+// the operator to. ROSA and other hosted control planes have none.
+func (f *Framework) shouldPinOperatorToMasters() (bool, error) {
+	if f.hasHostedControlPlane() {
+		return false, nil
+	}
+	nodes, err := f.KubeClient.CoreV1().Nodes().List(context.TODO(), metav1.ListOptions{LabelSelector: "node-role.kubernetes.io/master"})
+	if err != nil {
+		return false, fmt.Errorf("failed to list master nodes: %w", err)
+	}
+	return len(nodes.Items) > 0, nil
 }
 
 func (f *Framework) WaitForScanCleanup() error {
@@ -303,26 +398,41 @@ func (f *Framework) addFrameworks() error {
 		}
 	}
 
-	// Additional testing objects
-	testObjs := [1]dynclient.ObjectList{
-		&configv1.OAuthList{},
-	}
-	for _, obj := range testObjs {
-		err := AddToFrameworkScheme(configv1.Install, obj)
-		if err != nil {
-			return fmt.Errorf("failed to add configv1 resource scheme to framework: %v", err)
+	// The generic platform (plain Kubernetes clusters, used for live tests
+	// outside OpenShift) serves none of the OpenShift-only APIs below.
+	if f.isOnOpenShift() {
+		// Additional testing objects
+		testObjs := [1]dynclient.ObjectList{
+			&configv1.OAuthList{},
 		}
-	}
-
-	// MCO objects
-	if f.Platform != "rosa" {
-		mcoObjs := [2]dynclient.ObjectList{
-			&mcfgv1.MachineConfigPoolList{},
-			&mcfgv1.MachineConfigList{},
-		}
-		for _, obj := range mcoObjs {
-			err := AddToFrameworkScheme(mcfgapi.Install, obj)
+		for _, obj := range testObjs {
+			err := AddToFrameworkScheme(configv1.Install, obj)
 			if err != nil {
+				return fmt.Errorf("failed to add configv1 resource scheme to framework: %v", err)
+			}
+		}
+
+		// MCO objects
+		if !f.hasHostedControlPlane() {
+			mcoObjs := [2]dynclient.ObjectList{
+				&mcfgv1.MachineConfigPoolList{},
+				&mcfgv1.MachineConfigList{},
+			}
+			for _, obj := range mcoObjs {
+				err := AddToFrameworkScheme(mcfgapi.Install, obj)
+				if err != nil {
+					return fmt.Errorf("failed to add custom resource scheme to framework: %v", err)
+				}
+			}
+		}
+
+		// OpenShift objects
+		ocpObjs := [2]dynclient.ObjectList{
+			&imagev1.ImageStreamList{},
+			&imagev1.ImageStreamTagList{},
+		}
+		for _, obj := range ocpObjs {
+			if err := AddToFrameworkScheme(ocpapi.Install, obj); err != nil {
 				return fmt.Errorf("failed to add custom resource scheme to framework: %v", err)
 			}
 		}
@@ -338,17 +448,6 @@ func (f *Framework) addFrameworks() error {
 			if err != nil {
 				return fmt.Errorf("failed to add custom resource scheme to framework: %v", err)
 			}
-		}
-	}
-
-	// OpenShift objects
-	ocpObjs := [2]dynclient.ObjectList{
-		&imagev1.ImageStreamList{},
-		&imagev1.ImageStreamTagList{},
-	}
-	for _, obj := range ocpObjs {
-		if err := AddToFrameworkScheme(ocpapi.Install, obj); err != nil {
-			return fmt.Errorf("failed to add custom resource scheme to framework: %v", err)
 		}
 	}
 
@@ -463,6 +562,15 @@ func (f *Framework) WaitForDeployment(name string, replicas int, retryInterval, 
 				log.Printf("Waiting for availability of Deployment: %s in Namespace: %s \n", name, f.OperatorNamespace)
 				return false, nil
 			}
+			var statusErr *apierrors.StatusError
+			var netErr net.Error
+			var urlErr *url.Error
+			if (errors.As(err, &statusErr) && statusErr.Status().Code >= 500) ||
+				errors.As(err, &netErr) || errors.As(err, &urlErr) {
+				log.Printf("Transient error checking Deployment %s: %v... retrying\n", name, err)
+				return false, nil
+			}
+			log.Printf("Non-transient error checking Deployment %s: %v... failing\n", name, err)
 			return false, err
 		}
 
@@ -477,6 +585,80 @@ func (f *Framework) WaitForDeployment(name string, replicas int, retryInterval, 
 		return err
 	}
 	log.Printf("Deployment available (%d/%d)\n", replicas, replicas)
+	return nil
+}
+
+// WaitForDeploymentRollout waits until a Deployment has fully rolled out the
+// spec it currently holds.
+//
+// WaitForDeployment is not sufficient after mutating a Deployment's pod
+// template. It only checks AvailableReplicas, and for a single-replica
+// Deployment the *old* pod stays Available for the entire rolling update, so
+// the condition is already satisfied before the new pod is even scheduled.
+// Callers that patch a Deployment and then need the change to be live must use
+// this instead.
+//
+// The checks mirror what `kubectl rollout status` considers a complete
+// rollout:
+//
+//   - the Deployment controller has observed the current spec
+//     (ObservedGeneration is caught up with Generation);
+//   - every replica has been recreated against the new pod template
+//     (UpdatedReplicas == spec.Replicas);
+//   - no pods from the previous ReplicaSet linger (Replicas == spec.Replicas);
+//   - the new pods are actually serving (AvailableReplicas == spec.Replicas).
+func (f *Framework) WaitForDeploymentRollout(name string, retryInterval, timeout time.Duration) error {
+	err := wait.Poll(retryInterval, timeout, func() (done bool, err error) {
+		deployment, err := f.KubeClient.AppsV1().Deployments(f.OperatorNamespace).Get(context.TODO(), name, metav1.GetOptions{})
+		if err != nil {
+			if apierrors.IsNotFound(err) {
+				log.Printf("Waiting for Deployment %s in Namespace %s to exist\n", name, f.OperatorNamespace)
+				return false, nil
+			}
+			var statusErr *apierrors.StatusError
+			var netErr net.Error
+			var urlErr *url.Error
+			if (errors.As(err, &statusErr) && statusErr.Status().Code >= 500) ||
+				errors.As(err, &netErr) || errors.As(err, &urlErr) {
+				log.Printf("Transient error checking Deployment %s: %v... retrying\n", name, err)
+				return false, nil
+			}
+			log.Printf("Non-transient error checking Deployment %s: %v... failing\n", name, err)
+			return false, err
+		}
+
+		// A nil spec.Replicas defaults to 1.
+		wantReplicas := int32(1)
+		if deployment.Spec.Replicas != nil {
+			wantReplicas = *deployment.Spec.Replicas
+		}
+
+		if deployment.Status.ObservedGeneration < deployment.Generation {
+			log.Printf("Waiting for %s deployment spec to be observed (generation %d, observed %d)\n",
+				name, deployment.Generation, deployment.Status.ObservedGeneration)
+			return false, nil
+		}
+		if deployment.Status.UpdatedReplicas < wantReplicas {
+			log.Printf("Waiting for %s deployment rollout (%d/%d replicas updated)\n",
+				name, deployment.Status.UpdatedReplicas, wantReplicas)
+			return false, nil
+		}
+		if deployment.Status.Replicas > deployment.Status.UpdatedReplicas {
+			log.Printf("Waiting for %s deployment to terminate %d old replica(s)\n",
+				name, deployment.Status.Replicas-deployment.Status.UpdatedReplicas)
+			return false, nil
+		}
+		if deployment.Status.AvailableReplicas < wantReplicas {
+			log.Printf("Waiting for %s deployment availability (%d/%d replicas available)\n",
+				name, deployment.Status.AvailableReplicas, wantReplicas)
+			return false, nil
+		}
+		return true, nil
+	})
+	if err != nil {
+		return fmt.Errorf("deployment %s did not finish rolling out: %w", name, err)
+	}
+	log.Printf("Deployment %s rollout complete\n", name)
 	return nil
 }
 
@@ -646,6 +828,21 @@ func (f *Framework) WaitForProfileBundleStatus(name string, status compv1alpha1.
 	return nil
 }
 
+// WaitForProfileExists polls until a Profile with the given name exists in the operator namespace.
+func (f *Framework) WaitForProfileExists(profileName string, timeout, interval time.Duration) error {
+	return wait.Poll(interval, timeout, func() (bool, error) {
+		profile := &compv1alpha1.Profile{}
+		err := f.Client.Get(context.TODO(), types.NamespacedName{
+			Name:      profileName,
+			Namespace: f.OperatorNamespace,
+		}, profile)
+		if err != nil {
+			return false, nil
+		}
+		return true, nil
+	})
+}
+
 func (f *Framework) GetReadyProfileBundle(name, namespace string) (*compv1alpha1.ProfileBundle, error) {
 	if err := f.WaitForProfileBundleStatus(name, compv1alpha1.DataStreamValid); err != nil {
 		return nil, err
@@ -660,7 +857,7 @@ func (f *Framework) GetReadyProfileBundle(name, namespace string) (*compv1alpha1
 }
 
 func (f *Framework) updateScanSettingsForDebug() error {
-	if f.Platform == "rosa" {
+	if f.hasHostedControlPlane() {
 		fmt.Printf("bypassing ScanSettings test setup because it's not supported on %s\n", f.Platform)
 		return nil
 	}
@@ -682,7 +879,14 @@ func (f *Framework) updateScanSettingsForDebug() error {
 }
 
 func (f *Framework) ensureE2EScanSettings() error {
-	if f.Platform == "rosa" {
+	return f.ensureE2EScanSettingsForPool(TestPoolName)
+}
+
+// ensureE2EScanSettingsForPool creates a "<poolName>-default" and
+// "<poolName>-default-auto-apply" ScanSetting whose Roles target poolName, so
+// each parallel test lane scans/remediates only its own pool.
+func (f *Framework) ensureE2EScanSettingsForPool(poolName string) error {
+	if f.hasHostedControlPlane() {
 		fmt.Printf("bypassing ScanSettings test setup because it's not supported on %s\n", f.Platform)
 		return nil
 	}
@@ -695,15 +899,26 @@ func (f *Framework) ensureE2EScanSettings() error {
 
 		ssCopy := ss.DeepCopy()
 		ssCopy.ObjectMeta = metav1.ObjectMeta{
-			Name:      "e2e-" + ssName,
+			Name:      poolName + "-" + ssName,
 			Namespace: f.OperatorNamespace,
 		}
 		ssCopy.Roles = []string{
-			TestPoolName,
+			poolName,
 		}
 		ssCopy.Debug = true
 
-		if err := f.Client.Create(context.TODO(), ssCopy, nil); err != nil {
+		err := f.Client.Create(context.TODO(), ssCopy, nil)
+		if apierrors.IsAlreadyExists(err) {
+			// An earlier run on a cluster you keep can leave the lane's
+			// ScanSettings behind; reset them to this run's copy.
+			existing := &compv1alpha1.ScanSetting{}
+			key := types.NamespacedName{Name: ssCopy.Name, Namespace: ssCopy.Namespace}
+			if err = f.Client.Get(context.TODO(), key, existing); err == nil {
+				ssCopy.ResourceVersion = existing.ResourceVersion
+				err = f.Client.Update(context.TODO(), ssCopy)
+			}
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -712,7 +927,7 @@ func (f *Framework) ensureE2EScanSettings() error {
 }
 
 func (f *Framework) deleteScanSettings(name string) error {
-	if f.Platform == "rosa" {
+	if f.hasHostedControlPlane() {
 		fmt.Printf("bypassing ScanSettings test setup because it's not supported on %s\n", f.Platform)
 		return nil
 	}
@@ -729,12 +944,8 @@ func (f *Framework) deleteScanSettings(name string) error {
 	return nil
 }
 
-func (f *Framework) createMachineConfigPool(n string) error {
-	if f.Platform == "rosa" {
-		fmt.Printf("bypassing MachineConfigPool test setup because it's not supported on %s\n", f.Platform)
-		return nil
-	}
-	// get the worker pool
+// getWorkerNodes returns the nodes currently in the worker MachineConfigPool.
+func (f *Framework) getWorkerNodes() ([]corev1.Node, error) {
 	w := "worker"
 	p := &mcfgv1.MachineConfigPool{}
 	getErr := backoff.RetryNotify(
@@ -752,41 +963,66 @@ func (f *Framework) createMachineConfigPool(n string) error {
 			log.Printf("error while getting MachineConfig pool to create sub-pool from: %s. Retrying after %s", err, interval)
 		})
 	if getErr != nil {
-		return fmt.Errorf("failed to get Machine Config Pool %s to create sub-pool from: %w", w, getErr)
+		return nil, fmt.Errorf("failed to get Machine Config Pool %s to create sub-pool from: %w", w, getErr)
 	}
-
 	nodeList, err := f.getNodesForPool(p)
+	if err != nil {
+		return nil, err
+	}
+	// Never hand out a control-plane node as a reboot lane. Masters carry the
+	// worker role too on compact clusters or when masters are schedulable.
+	var workers []corev1.Node
+	for _, n := range nodeList.Items {
+		if _, ok := n.Labels["node-role.kubernetes.io/master"]; ok {
+			continue
+		}
+		if _, ok := n.Labels["node-role.kubernetes.io/control-plane"]; ok {
+			continue
+		}
+		workers = append(workers, n)
+	}
+	return workers, nil
+}
+
+func (f *Framework) createMachineConfigPool(n string) error {
+	if f.hasHostedControlPlane() {
+		fmt.Printf("bypassing MachineConfigPool test setup because it's not supported on %s\n", f.Platform)
+		return nil
+	}
+	nodes, err := f.getWorkerNodes()
 	if err != nil {
 		return err
 	}
+	if len(nodes) == 0 {
+		return fmt.Errorf("no worker nodes found to create Machine Config Pool %s from", n)
+	}
 	// pick the first node in the list so we only have a pool of one
-	node := nodeList.Items[0]
+	if err := f.createMachineConfigPoolForNode(n, &nodes[0]); err != nil {
+		return err
+	}
+	return f.waitForMachineConfigPoolUpdated(n)
+}
+
+// createMachineConfigPoolForNode labels the node into pool n's role and creates
+// the pool without waiting for MCO to roll the node into it. Callers creating
+// several pools can create them all first and wait afterwards, since MCO updates
+// distinct pools concurrently.
+func (f *Framework) createMachineConfigPoolForNode(n string, node *corev1.Node) error {
+	// the base pool the sub-pool inherits MachineConfigs from
+	w := "worker"
 
 	// create a new pool with a subset of the nodes
 	l := fmt.Sprintf("node-role.kubernetes.io/%s", n)
 
-	// label nodes
-	nodeCopy := node.DeepCopy()
-	nodeCopy.Labels[l] = ""
-
 	log.Printf("adding label %s to node %s\n", l, node.Name)
-	updateErr := backoff.RetryNotify(
-		func() error {
-			return f.Client.Update(context.TODO(), nodeCopy)
-		},
-		defaultBackoff,
-		func(err error, interval time.Duration) {
-			log.Printf("failed to label node %s: %s... retrying after %s", node.Name, err, interval)
-		})
-	if updateErr != nil {
-		log.Printf("failed to label node %s: %s\n", node.Name, l)
-		return fmt.Errorf("couldn't label node %s: %w", node.Name, updateErr)
+	if _, err := f.setPoolRoleLabel(node, l); err != nil {
+		return fmt.Errorf("couldn't label node %s: %w", node.Name, err)
 	}
 
 	nodeLabel := make(map[string]string)
 	nodeLabel[l] = ""
 	poolLabels := make(map[string]string)
-	poolLabels["pools.operator.machineconfiguration.openshift.io/e2e"] = ""
+	poolLabels["pools.operator.machineconfiguration.openshift.io/"+n] = ""
 	newPool := &mcfgv1.MachineConfigPool{
 		ObjectMeta: metav1.ObjectMeta{Name: n, Labels: poolLabels},
 		Spec: mcfgv1.MachineConfigPoolSpec{
@@ -823,12 +1059,22 @@ func (f *Framework) createMachineConfigPool(n string) error {
 		return fmt.Errorf("failed to create Machine Config Pool %s: %w", n, createErr)
 	}
 
-	// wait for pool to come up
-	err = wait.PollImmediate(machineOperationRetryInterval, machineOperationTimeout, func() (bool, error) {
+	return nil
+}
+
+// waitForMachineConfigPoolUpdated waits until MachineConfigPool n reports Updated.
+func (f *Framework) waitForMachineConfigPoolUpdated(n string) error {
+	err := wait.PollImmediate(machineOperationRetryInterval, machineOperationTimeout, func() (bool, error) {
 		pool := mcfgv1.MachineConfigPool{}
 		err := f.Client.Get(context.TODO(), types.NamespacedName{Name: n}, &pool)
 		if err != nil {
-			log.Printf("failed to find Machine Config Pool %s\n", n)
+			// readyTestPool waits right after creating the pool, so a 404 or
+			// a transient API error doesn't mean the lane is broken.
+			if isTransientError(err) {
+				log.Printf("Machine Config Pool %s not available yet: %v... retrying\n", n, err)
+				return false, nil
+			}
+			log.Printf("failed to find Machine Config Pool %s: %v\n", n, err)
 			return false, err
 		}
 
@@ -851,6 +1097,75 @@ func (f *Framework) createMachineConfigPool(n string) error {
 	return nil
 }
 
+// isTransientError reports whether a failed read can succeed on a retry: a
+// 404 for an object that was just created, a 5xx, or a network error.
+func isTransientError(err error) bool {
+	if apierrors.IsNotFound(err) {
+		return true
+	}
+	var statusErr *apierrors.StatusError
+	var netErr net.Error
+	var urlErr *url.Error
+	return (errors.As(err, &statusErr) && statusErr.Status().Code >= 500) ||
+		errors.As(err, &netErr) || errors.As(err, &urlErr)
+}
+
+// poolRoleLabel matches the node role labels of the test pool lanes ("e2e",
+// "e2e-<n>") and of the spare workers.
+var poolRoleLabel = regexp.MustCompile(`^node-role\.kubernetes\.io/(` + TestPoolName + `(-[0-9]+)?|` + SpareRole + `)$`)
+
+// setPoolRoleLabel gives node the lane or spare role label and, in the same
+// patch, removes any other lane or spare role label an earlier run on the same
+// cluster left on it. A node with two lane labels would be in two
+// MachineConfigPools, and a spare worker left in a lane would be rebooted by
+// that lane's tests.
+func (f *Framework) setPoolRoleLabel(node *corev1.Node, label string) (removedStale bool, err error) {
+	labels := map[string]interface{}{label: ""}
+	for k := range node.Labels {
+		if k != label && poolRoleLabel.MatchString(k) {
+			log.Printf("removing stale label %s from node %s", k, node.Name)
+			labels[k] = nil
+			removedStale = true
+		}
+	}
+	patch, err := json.Marshal(map[string]interface{}{"metadata": map[string]interface{}{"labels": labels}})
+	if err != nil {
+		return false, err
+	}
+	return removedStale, backoff.RetryNotify(
+		func() error {
+			_, err := f.KubeClient.CoreV1().Nodes().Patch(context.TODO(), node.Name, types.MergePatchType, patch, metav1.PatchOptions{})
+			return err
+		},
+		defaultBackoff,
+		func(err error, interval time.Duration) {
+			log.Printf("failed to label node %s: %s... retrying after %s", node.Name, err, interval)
+		})
+}
+
+// patchNodeLabel sets label to value (nil removes it) on the named node with a
+// JSON merge patch. A patch carries no resourceVersion, so unlike an Update of
+// a listed copy of the node it can't conflict with kubelet or MCO writes.
+func (f *Framework) patchNodeLabel(nodeName, label string, value interface{}) error {
+	patch, err := json.Marshal(map[string]interface{}{
+		"metadata": map[string]interface{}{
+			"labels": map[string]interface{}{label: value},
+		},
+	})
+	if err != nil {
+		return err
+	}
+	return backoff.RetryNotify(
+		func() error {
+			_, err := f.KubeClient.CoreV1().Nodes().Patch(context.TODO(), nodeName, types.MergePatchType, patch, metav1.PatchOptions{})
+			return err
+		},
+		defaultBackoff,
+		func(err error, interval time.Duration) {
+			log.Printf("failed to label node %s: %s... retrying after %s", nodeName, err, interval)
+		})
+}
+
 // validatingAdmissionPolicyExists checks if a ValidatingAdmissionPolicy with the given name exists
 func (f *Framework) validatingAdmissionPolicyExists(name string) (bool, error) {
 	vap := &admissionregistrationv1.ValidatingAdmissionPolicy{}
@@ -865,7 +1180,7 @@ func (f *Framework) validatingAdmissionPolicyExists(name string) (bool, error) {
 }
 
 func (f *Framework) createInvalidMachineConfigPool(n string) error {
-	if f.Platform == "rosa" {
+	if f.hasHostedControlPlane() {
 		fmt.Printf("bypassing MachineConfigPool test setup because it's not supported on %s\n", f.Platform)
 		return nil
 	}
@@ -927,7 +1242,7 @@ func (f *Framework) createInvalidMachineConfigPool(n string) error {
 }
 
 func (f *Framework) cleanUpMachineConfigPool(n string) error {
-	if f.Platform == "rosa" {
+	if f.hasHostedControlPlane() {
 		fmt.Printf("bypassing MachineConfigPool cleanup because it's not supported on %s\n", f.Platform)
 		return nil
 	}
@@ -945,7 +1260,7 @@ func (f *Framework) cleanUpMachineConfigPool(n string) error {
 }
 
 func (f *Framework) restoreNodeLabelsForPool(n string) error {
-	if f.Platform == "rosa" {
+	if f.hasHostedControlPlane() {
 		fmt.Printf("bypassing node label restoration because MachineConfigPools are not supported on %s\n", f.Platform)
 		return nil
 	}
@@ -967,32 +1282,35 @@ func (f *Framework) restoreNodeLabelsForPool(n string) error {
 		return err
 	}
 
-	// Unlabeling the nodes triggers an update of the affected nodes because the nodes
-	// will then start using a different rendered pool. e.g a node that used to be labeled
-	// with "e2e,worker" and becomes labeled with "worker" switches from "rendered-e2e-*"
-	// to "rendered-worker-*". If we didn't wait, the node might have tried to use the
-	// e2e pool that would be gone when we remove it with the next call
-	err = f.waitForNodesToHaveARenderedPool(nodes, n)
+	// Unlabeling the nodes moves them back to the worker pool: a node labeled
+	// "e2e,worker" that becomes "worker" switches from "rendered-e2e-*" to
+	// "rendered-worker-*". Wait until they run the worker pool's config, because
+	// the caller then deletes this pool, and with it its rendered config: a node
+	// still on that config goes Degraded ("rendered-e2e-... not found"). Waiting
+	// on this pool doesn't work: right after the unlabel a node still wants this
+	// pool's config, and the pool, now empty, reports Updated at once.
+	err = f.waitForNodesToHaveARenderedPool(nodes, "worker")
 	if err != nil {
-		return fmt.Errorf("failed removing nodes from Machine Config Pool %s: %w", n, err)
+		return fmt.Errorf("failed moving nodes from Machine Config Pool %s back to worker: %w", n, err)
 	}
 	err = wait.PollImmediate(machineOperationRetryInterval, machineOperationTimeout, func() (bool, error) {
 		pool := mcfgv1.MachineConfigPool{}
-		err := f.Client.Get(context.TODO(), types.NamespacedName{Name: n}, &pool)
+		err := f.Client.Get(context.TODO(), types.NamespacedName{Name: "worker"}, &pool)
 		if err != nil {
-			return false, fmt.Errorf("failed to get Machine Config Pool %s: %w", n, err)
+			return false, fmt.Errorf("failed to get Machine Config Pool worker: %w", err)
 		}
 		for _, c := range pool.Status.Conditions {
-			if c.Type == mcfgv1.MachineConfigPoolUpdated && c.Status == core.ConditionTrue {
+			if c.Type == mcfgv1.MachineConfigPoolUpdated && c.Status == core.ConditionTrue &&
+				pool.Status.UpdatedMachineCount == pool.Status.MachineCount {
 				return true, nil
 			}
 		}
 
-		log.Printf("the Machine Config Pool %s has not updated yet\n", n)
+		log.Printf("the worker Machine Config Pool has not updated yet\n")
 		return false, nil
 	})
 	if err != nil {
-		return fmt.Errorf("failed waiting for nodes to reboot after being unlabeled: %w", err)
+		return fmt.Errorf("failed waiting for the worker pool to update after unlabeling the %s nodes: %w", n, err)
 	}
 
 	return nil
@@ -1309,7 +1627,11 @@ func (f *Framework) waitForSuiteScansStatusMulti(namespace, name string, targetS
 					log.Printf("Waiting for scan %s to appear in suite: %s", scanStatus.Name, name)
 					return false, nil
 				}
-				return false, fmt.Errorf("failed to get scan %s: %s", scanStatus.Name, err)
+				// The API server can drop a request, for example while
+				// kube-apiserver rolls out: retry, as for the suite above.
+				lastErr = fmt.Errorf("failed to get scan %s: %w", scanStatus.Name, err)
+				log.Printf("retrying. Got error: %v\n", lastErr)
+				return false, nil
 			}
 			if _, exists := scan.Annotations[compv1alpha1.ComplianceScanRescanAnnotation]; !exists {
 				// Move along, the rescan annotation has been
@@ -1852,6 +2174,88 @@ func (f *Framework) WaitForSuiteScansCleanup(suiteOrBindingName, namespace strin
 		log.Printf("Waiting for %d ComplianceScan(s) for suite %s/%s to be deleted\n", len(scanList.Items), namespace, suiteOrBindingName)
 		return false, nil
 	})
+}
+
+// DisableSuiteAutoApply turns off automatic remediation on a ComplianceSuite,
+// so remediations a test unapplies aren't immediately re-applied by the suite
+// controller.
+// DisableScanSettingAutoApply turns off auto-apply on a ScanSetting and waits
+// until the suite its binding generates follows. Patching such a suite
+// directly doesn't stick: the binding's controller resets the suite's spec.
+func (f *Framework) DisableScanSettingAutoApply(scanSetting, suite, namespace string) error {
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		ss := &compv1alpha1.ScanSetting{}
+		if err := f.Client.Get(context.TODO(), types.NamespacedName{Name: scanSetting, Namespace: namespace}, ss); err != nil {
+			return err
+		}
+		if !ss.AutoApplyRemediations {
+			return nil
+		}
+		ss.AutoApplyRemediations = false
+		return f.Client.Update(context.TODO(), ss)
+	})
+	if err != nil {
+		return err
+	}
+	return wait.PollImmediate(RetryInterval, Timeout, func() (bool, error) {
+		s := &compv1alpha1.ComplianceSuite{}
+		if err := f.Client.Get(context.TODO(), types.NamespacedName{Name: suite, Namespace: namespace}, s); err != nil {
+			return false, nil
+		}
+		return !s.Spec.AutoApplyRemediations, nil
+	})
+}
+
+func (f *Framework) DisableSuiteAutoApply(name, namespace string) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		suite := &compv1alpha1.ComplianceSuite{}
+		if err := f.Client.Get(context.TODO(), types.NamespacedName{Name: name, Namespace: namespace}, suite); err != nil {
+			return err
+		}
+		if !suite.Spec.AutoApplyRemediations {
+			return nil
+		}
+		suite.Spec.AutoApplyRemediations = false
+		return f.Client.Update(context.TODO(), suite)
+	})
+}
+
+// DeleteKubeletConfigAndWaitForPool deletes the KubeletConfig the remediation
+// controller creates for pool (compliance-operator-kubelet-<pool>) and waits
+// for the pool to roll out the rendered config without it.
+func (f *Framework) DeleteKubeletConfigAndWaitForPool(pool string) error {
+	mcp := &mcfgv1.MachineConfigPool{}
+	if err := f.Client.Get(context.TODO(), types.NamespacedName{Name: pool}, mcp); err != nil {
+		return err
+	}
+	before := mcp.Spec.Configuration.Name
+	kc := &mcfgv1.KubeletConfig{}
+	kc.SetName("compliance-operator-kubelet-" + pool)
+	if err := f.Client.Delete(context.TODO(), kc); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	err := wait.PollImmediate(machineOperationRetryInterval, machineOperationTimeout, func() (bool, error) {
+		if err := f.Client.Get(context.TODO(), types.NamespacedName{Name: pool}, mcp); err != nil {
+			return false, nil
+		}
+		if mcp.Spec.Configuration.Name == before || mcp.Status.Configuration.Name != mcp.Spec.Configuration.Name {
+			return false, nil
+		}
+		for _, c := range mcp.Status.Conditions {
+			if c.Type == mcfgv1.MachineConfigPoolUpdated && c.Status == core.ConditionTrue {
+				return true, nil
+			}
+		}
+		return false, nil
+	})
+	if err != nil {
+		return fmt.Errorf("pool %s did not roll out after removing its KubeletConfig: %w", pool, err)
+	}
+	log.Printf("pool %s rolled back to %s after removing its KubeletConfig", pool, mcp.Status.Configuration.Name)
+	return f.WaitForNodesToBeReadyInPool(pool)
 }
 
 // DeleteScanSettingBindingAndWaitForCleanup deletes the given ScanSettingBinding and waits for all ComplianceScans
@@ -2576,11 +2980,18 @@ func (f *Framework) UntaintNode(nodeName, taintKey string) error {
 	return nil
 }
 
-// WaitForResultServerPodsWithNodeSelector polls until 2 result server pods are Running with the given nodeSelector.
+// WaitForResultServerPodsWithNodeSelector polls until 2 result server pods (or one per scan in scans) are Running with the given nodeSelector.
 // It returns the list of node names (pod.Spec.NodeName) where those pods are scheduled.
-func (f *Framework) WaitForResultServerPodsWithNodeSelector(expectedNodeSelector map[string]string) ([]string, error) {
+//
+// With scans, only the result servers of those scans count, so other tests'
+// result servers in the namespace don't matter, and there must be one per scan.
+func (f *Framework) WaitForResultServerPodsWithNodeSelector(expectedNodeSelector map[string]string, scans ...string) ([]string, error) {
 	const resultServerPodWaitTimeout = 10 * time.Minute
 	resultServerPodLabels := map[string]string{"workload": "resultserver"}
+	ownScans := map[string]bool{}
+	for _, s := range scans {
+		ownScans[s] = true
+	}
 	var list *corev1.PodList
 	var nodeNames []string
 	err := wait.Poll(RetryInterval, resultServerPodWaitTimeout, func() (bool, error) {
@@ -2588,7 +2999,19 @@ func (f *Framework) WaitForResultServerPodsWithNodeSelector(expectedNodeSelector
 		if err := f.Client.List(context.TODO(), list, client.InNamespace(f.OperatorNamespace), client.MatchingLabels(resultServerPodLabels)); err != nil {
 			return false, err
 		}
+		if len(scans) > 0 {
+			own := list.Items[:0]
+			for _, pod := range list.Items {
+				if ownScans[pod.Labels[compv1alpha1.ComplianceScanLabel]] {
+					own = append(own, pod)
+				}
+			}
+			list.Items = own
+		}
 		expectedResultServerPodCount := 2
+		if len(scans) > 0 {
+			expectedResultServerPodCount = len(scans)
+		}
 		if len(list.Items) < expectedResultServerPodCount {
 			return false, nil
 		}
@@ -2672,7 +3095,7 @@ func (f *Framework) WaitForRemediationToBeAutoApplied(remName, remNamespace stri
 	}
 
 	log.Printf("machines updated with remediation")
-	err = f.WaitForNodesToBeReady()
+	err = f.WaitForNodesToBeReadyInPool(pool.Name)
 	if err != nil {
 		return err
 	}
@@ -2751,34 +3174,33 @@ func (f *Framework) WaitForMachinePoolUpdate(name string, action machineConfigAc
 	return nil
 }
 
-// waitForNodesToBeReady waits until all the nodes in the cluster have
-// reached the expected machineConfig.
-func (f *Framework) WaitForNodesToBeReady() error {
+// WaitForNodesToBeReadyInPool waits until every node in MachineConfigPool pool
+// runs its desired config. It ignores nodes in other pools, so a destructive
+// test running in one lane doesn't block on another lane's reboot.
+func (f *Framework) WaitForNodesToBeReadyInPool(pool string) error {
+	selector := dynclient.MatchingLabels{fmt.Sprintf("node-role.kubernetes.io/%s", pool): ""}
 	err := wait.PollImmediate(machineOperationRetryInterval, machineOperationTimeout, func() (bool, error) {
 		var nodes core.NodeList
-
-		f.Client.List(context.TODO(), &nodes, &dynclient.ListOptions{})
+		if err := f.Client.List(context.TODO(), &nodes, selector); err != nil {
+			log.Printf("failed to list nodes in pool %s: %s", pool, err)
+			return false, nil
+		}
+		if len(nodes.Items) == 0 {
+			log.Printf("no nodes found in pool %s yet", pool)
+			return false, nil
+		}
 		for _, node := range nodes.Items {
-			log.Printf("node %s has config %s, desired config %s state %s\n",
-				node.Name,
-				node.Annotations["machineconfiguration.openshift.io/currentConfig"],
-				node.Annotations["machineconfiguration.openshift.io/desiredConfig"],
-				node.Annotations["machineconfiguration.openshift.io/state"])
-
 			if (node.Annotations["machineconfiguration.openshift.io/currentConfig"] != node.Annotations["machineconfiguration.openshift.io/desiredConfig"]) ||
 				(node.Annotations["machineconfiguration.openshift.io/state"] != "Done") {
-				log.Printf("node %s still updating", node.Name)
+				log.Printf("node %s in pool %s still updating (state %s)", node.Name, pool, node.Annotations["machineconfiguration.openshift.io/state"])
 				return false, nil
 			}
-			log.Printf("node %s was updated", node.Name)
 		}
-
-		log.Printf("all machines updated")
+		log.Printf("all machines in pool %s updated", pool)
 		return true, nil
 	})
-
 	if err != nil {
-		return fmt.Errorf("failed waiting for nodes to be ready: %s", err)
+		return fmt.Errorf("failed waiting for nodes in pool %s to be ready: %s", pool, err)
 	}
 	return nil
 }
@@ -2888,13 +3310,13 @@ func (f *Framework) UnApplyRemediationAndCheck(namespace, name, pool string) err
 	}
 	log.Printf("remediation found\n")
 
-	applyRemediation := func() error {
+	unapplyRemediation := func() error {
 		rem.Spec.Apply = false
 		err = f.Client.Update(context.TODO(), rem)
 		if err != nil {
-			return fmt.Errorf("cannot apply remediation: %s", err)
+			return fmt.Errorf("cannot unapply remediation: %s", err)
 		}
-		log.Printf("remediation applied\n")
+		log.Printf("remediation unapplied\n")
 		return nil
 	}
 
@@ -2912,12 +3334,12 @@ func (f *Framework) UnApplyRemediationAndCheck(namespace, name, pool string) err
 		return true, nil
 	}
 
-	err = f.WaitForMachinePoolUpdate(pool, applyRemediation, predicate, nil)
+	err = f.WaitForMachinePoolUpdate(pool, unapplyRemediation, predicate, nil)
 	if err != nil {
-		return fmt.Errorf("failed to wait for pool to update after applying MachineConfig: %v", err)
+		return fmt.Errorf("failed to wait for pool to update after removing MachineConfig: %v", err)
 	}
 
-	log.Printf("machines updated with remediation\n")
+	log.Printf("machines updated after removing remediation\n")
 	return nil
 }
 
@@ -2985,8 +3407,29 @@ func createAndRemoveEtcSecurettyPod(namespace, name, nodeName string) *core.Pod 
 	return privCommandTuplePodOnHost(namespace, name, nodeName, "touch /hostroot/etc/securetty", []string{"rm", "-f", "/hostroot/etc/securetty"})
 }
 
+// DeletePodAndWait deletes the pod and waits until it is gone, so that its
+// PreStop handler has run. It succeeds if the pod doesn't exist.
+func (f *Framework) DeletePodAndWait(namespace, name string) error {
+	pods := f.KubeClient.CoreV1().Pods(namespace)
+	if err := pods.Delete(context.TODO(), name, metav1.DeleteOptions{}); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	err := wait.PollImmediate(cleanupRetryInterval, cleanupTimeout, func() (bool, error) {
+		_, err := pods.Get(context.TODO(), name, metav1.GetOptions{})
+		return apierrors.IsNotFound(err), nil
+	})
+	if err != nil {
+		return fmt.Errorf("pod %s/%s is still there %s after its deletion: %w", namespace, name, cleanupTimeout, err)
+	}
+	return nil
+}
+
 // privCommandTuplePodOnHost returns a pod that calls commandPre in an init container, then sleeps for an hour
-// and registers commandPost to be run in a PreStop handler.
+// and registers commandPost to be run in a PreStop handler. The container exits on the SIGTERM that follows
+// the handler, so deleting the pod doesn't take the whole termination grace period.
 func privCommandTuplePodOnHost(namespace, name, nodeName, commandPre string, commandPost []string) *core.Pod {
 	runAs := int64(0)
 	priv := true
@@ -3020,7 +3463,7 @@ func privCommandTuplePodOnHost(namespace, name, nodeName, commandPre string, com
 					Name:    name,
 					Image:   "busybox",
 					Command: []string{"/bin/sh"},
-					Args:    []string{"-c", "sleep 3600"},
+					Args:    []string{"-c", "trap 'exit 0' TERM; sleep 3600 & wait"},
 					VolumeMounts: []core.VolumeMount{
 						{
 							Name:      "hostroot",
@@ -3162,7 +3605,7 @@ func (f *Framework) RemoveObsoleteRemediationAndCheck(namespace, name, renderedM
 	// Get the MachineConfigPool before the remediation has been made current
 	// This way, we can check that it changed without race-conditions
 	poolBeforeRemediation := &mcfgv1.MachineConfigPool{}
-	err = f.Client.Get(context.TODO(), types.NamespacedName{Name: TestPoolName}, poolBeforeRemediation)
+	err = f.Client.Get(context.TODO(), types.NamespacedName{Name: pool}, poolBeforeRemediation)
 	if err != nil {
 		return err
 	}
@@ -3198,7 +3641,63 @@ func (f *Framework) RemoveObsoleteRemediationAndCheck(namespace, name, renderedM
 	return nil
 }
 
-func (f *Framework) WaitForGenericRemediationToBeAutoApplied(remName, remNamespace string) error {
+// WaitForGenericRemediationToBeAutoAppliedInPool waits until the remediation
+// is applied and the nodes in pool run it. It waits only for the nodes in
+// pool, so other lanes rebooting don't hold it up.
+func (f *Framework) WaitForGenericRemediationToBeAutoAppliedInPool(remName, remNamespace, pool string) error {
+	return f.waitForGenericRemediationToBeAutoApplied(remName, remNamespace, func() error {
+		// Applied only means the operator created the MachineConfig or
+		// KubeletConfig. Until MCO renders it into the pool, the pool's nodes
+		// still look up to date, so wait for the pool to roll out a config
+		// that includes it.
+		rem := &compv1alpha1.ComplianceRemediation{}
+		if err := f.Client.Get(context.TODO(), types.NamespacedName{Name: remName, Namespace: remNamespace}, rem); err != nil {
+			return err
+		}
+		mc := rem.GetMcName()
+		if obj := rem.Spec.Current.Object; obj != nil && obj.GetKind() == "KubeletConfig" {
+			mc = "99-" + pool + "-generated-kubelet"
+		}
+		return f.waitForPoolToRollOut(pool, mc)
+	})
+}
+
+// waitForPoolToRollOut waits until the pool's target rendered config includes
+// a MachineConfig whose name starts with mcPrefix and every node in the pool
+// runs it.
+func (f *Framework) waitForPoolToRollOut(pool, mcPrefix string) error {
+	start := time.Now()
+	err := wait.PollImmediate(machineOperationRetryInterval, machineOperationTimeout, func() (bool, error) {
+		mcp := &mcfgv1.MachineConfigPool{}
+		if err := f.Client.Get(context.TODO(), types.NamespacedName{Name: pool}, mcp); err != nil {
+			log.Printf("failed to get pool %s: %s", pool, err)
+			return false, nil
+		}
+		rendered := false
+		for _, src := range mcp.Spec.Configuration.Source {
+			if strings.HasPrefix(src.Name, mcPrefix) {
+				rendered = true
+				break
+			}
+		}
+		if !rendered {
+			log.Printf("pool %s doesn't include %s yet", pool, mcPrefix)
+			return false, nil
+		}
+		if mcp.Status.Configuration.Name != mcp.Spec.Configuration.Name || mcp.Status.UpdatedMachineCount != mcp.Status.MachineCount {
+			log.Printf("pool %s is rolling out %s (%d/%d nodes)", pool, mcp.Spec.Configuration.Name, mcp.Status.UpdatedMachineCount, mcp.Status.MachineCount)
+			return false, nil
+		}
+		return true, nil
+	})
+	if err != nil {
+		return fmt.Errorf("pool %s did not roll out %s: %w", pool, mcPrefix, err)
+	}
+	log.Printf("pool %s rolled out %s after %s", pool, mcPrefix, time.Since(start).Round(time.Second))
+	return f.WaitForNodesToBeReadyInPool(pool)
+}
+
+func (f *Framework) waitForGenericRemediationToBeAutoApplied(remName, remNamespace string, waitForNodes func() error) error {
 	rem := &compv1alpha1.ComplianceRemediation{}
 	var lastErr error
 	timeouterr := wait.Poll(RetryInterval, Timeout, func() (bool, error) {
@@ -3214,9 +3713,9 @@ func (f *Framework) WaitForGenericRemediationToBeAutoApplied(remName, remNamespa
 		log.Printf("found remediation: %s\n", remName)
 		if rem.Status.ApplicationState == compv1alpha1.RemediationNotApplied || rem.Status.ApplicationState == compv1alpha1.RemediationPending {
 			log.Printf("retrying. remediation not yet applied. Remediation Name: %s, ApplicationState: %s\n", remName, rem.Status.ApplicationState)
+			return false, nil
 		}
-		// wait for the remediation to get applied
-		time.Sleep(5 * time.Second)
+		// the remediation has been applied; stop polling
 		return true, nil
 	})
 	if lastErr != nil {
@@ -3226,11 +3725,7 @@ func (f *Framework) WaitForGenericRemediationToBeAutoApplied(remName, remNamespa
 		return fmt.Errorf("timed out waiting for remediation to be applied: %s", timeouterr)
 	}
 	log.Printf("machines updated with remediation")
-	err := f.WaitForNodesToBeReady()
-	if err != nil {
-		return err
-	}
-	return nil
+	return waitForNodes()
 }
 
 func (f *Framework) AssertCronJobIsSuspended(name string) error {
@@ -3357,6 +3852,62 @@ func (f *Framework) AssertNodeNameIsInTargetAndFactIdentifierInCM(nodes []core.N
 		if !matched {
 			return fmt.Errorf("nodeName '%s' not found in <fact name=\"urn:xccdf:fact:identifier\"> tag in ConfigMap %s/%s", nodeName, foundCM.Namespace, foundCM.Name)
 		}
+	}
+	return nil
+}
+
+// AssertSuiteRerunnerResourcesInJobs verifies the suitererunner resource limits and requests through Jobs
+func (f *Framework) AssertSuiteRerunnerResourcesInJobs(namespace, suiteName, cpuLimit, memLimit, cpuRequest, memRequest string) error {
+	jobList := &batchv1.JobList{}
+	labelSelector := labels.SelectorFromSet(map[string]string{
+		"compliance.openshift.io/suite": suiteName,
+		"workload":                      "suitererunner",
+	})
+	listOpts := &client.ListOptions{
+		LabelSelector: labelSelector,
+		Namespace:     namespace,
+	}
+
+	err := f.Client.List(context.TODO(), jobList, listOpts)
+	if err != nil {
+		return fmt.Errorf("failed to list jobs for suite %s: %w", suiteName, err)
+	}
+
+	// A schedule as short as the test's (every two minutes) can start the next
+	// rerunner Job before this check runs. Every Job comes from the suite's
+	// CronJob, so check them all instead of expecting exactly one.
+	if len(jobList.Items) == 0 {
+		return fmt.Errorf("no suitererunner Job found for suite %s", suiteName)
+	}
+
+	for _, job := range jobList.Items {
+		if len(job.Spec.Template.Spec.Containers) == 0 {
+			return fmt.Errorf("job %s has no containers", job.Name)
+		}
+
+		container := job.Spec.Template.Spec.Containers[0]
+
+		// Verify CPU limit
+		if container.Resources.Limits.Cpu().String() != cpuLimit {
+			return fmt.Errorf("expected CPU limit %s, got %s in job %s", cpuLimit, container.Resources.Limits.Cpu().String(), job.Name)
+		}
+
+		// Verify Memory limit
+		if container.Resources.Limits.Memory().String() != memLimit {
+			return fmt.Errorf("expected Memory limit %s, got %s in job %s", memLimit, container.Resources.Limits.Memory().String(), job.Name)
+		}
+
+		// Verify CPU request
+		if container.Resources.Requests.Cpu().String() != cpuRequest {
+			return fmt.Errorf("expected CPU request %s, got %s in job %s", cpuRequest, container.Resources.Requests.Cpu().String(), job.Name)
+		}
+
+		// Verify Memory request
+		if container.Resources.Requests.Memory().String() != memRequest {
+			return fmt.Errorf("expected Memory request %s, got %s in job %s", memRequest, container.Resources.Requests.Memory().String(), job.Name)
+		}
+
+		log.Printf("Suite rerunner job %s has correct resource limits and requests", job.Name)
 	}
 	return nil
 }
@@ -3970,24 +4521,7 @@ func (f *Framework) AssertMetricsContain(ssbName string) error {
 		`compliance_operator_compliance_scan_status_total{name="ocp4-cis",phase="DONE",result=`,
 		fmt.Sprintf(`compliance_operator_compliance_state{name="%s"}`, ssbName),
 	}
-	deadline := time.Now().Add(180 * time.Second)
-	for time.Now().Before(deadline) {
-		out, err := getMetricResults(f.OperatorNamespace)
-		if err == nil {
-			ok := true
-			for _, m := range want {
-				if !strings.Contains(out, m) {
-					ok = false
-					break
-				}
-			}
-			if ok {
-				return nil
-			}
-		}
-		time.Sleep(5 * time.Second)
-	}
-	return fmt.Errorf("metrics did not contain expected substrings")
+	return WaitForMetricOutputContainsAll(f.OperatorNamespace, want, 180*time.Second, 5*time.Second)
 }
 
 func (f *Framework) AssertPrometheusRule() error {
@@ -4023,7 +4557,7 @@ func (f *Framework) AssertPrometheusRule() error {
 			return nil
 		}
 	}
-	return fmt.Errorf("no compliance PrometheusRule with NonCompliant alert found")
+	return fmt.Errorf("no compliance PrometheusRule with NonCompliant alert found in %s", f.OperatorNamespace)
 }
 
 func (f *Framework) WaitForAlertAbsent(alertName string, timeout time.Duration) error {

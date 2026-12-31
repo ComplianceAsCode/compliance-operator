@@ -2,14 +2,18 @@ package scan_config_e2e
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
+	"math/rand"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	compsuitectrl "github.com/ComplianceAsCode/compliance-operator/pkg/controller/compliancesuite"
+	configv1 "github.com/openshift/api/config/v1"
 	corev1 "k8s.io/api/core/v1"
 	schedulingv1 "k8s.io/api/scheduling/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -17,6 +21,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	compv1alpha1 "github.com/ComplianceAsCode/compliance-operator/pkg/apis/compliance/v1alpha1"
@@ -426,6 +431,14 @@ func TestScheduledSuiteNoStorage(t *testing.T) {
 	}
 	defer f.Client.Delete(context.TODO(), testSuite)
 
+	// Ensure that all the scans in the suite have finished and are marked as Done.
+	// Accept any result since this test validates storage behavior, not compliance outcome.
+	err = f.WaitForSuiteScansStatusAnyResult(f.OperatorNamespace, suiteName, compv1alpha1.PhaseDone,
+		compv1alpha1.ResultCompliant, compv1alpha1.ResultNonCompliant, compv1alpha1.ResultError)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	pvcList := &corev1.PersistentVolumeClaimList{}
 	err = f.Client.List(context.TODO(), pvcList, client.InNamespace(f.OperatorNamespace), client.MatchingLabels(map[string]string{
 		compv1alpha1.ComplianceScanLabel: workerScanName,
@@ -433,17 +446,8 @@ func TestScheduledSuiteNoStorage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(pvcList.Items) > 0 {
-		for _, pvc := range pvcList.Items {
-			t.Fatalf("Found unexpected PVC %s", pvc.Name)
-		}
-		t.Fatal("Expected not to find PVC associated with the scan.")
-	}
-
-	// Ensure that all the scans in the suite have finished and are marked as Done
-	err = f.WaitForSuiteScansStatus(f.OperatorNamespace, suiteName, compv1alpha1.PhaseDone, compv1alpha1.ResultCompliant)
-	if err != nil {
-		t.Fatal(err)
+	for _, pvc := range pvcList.Items {
+		t.Fatalf("Found unexpected PVC %s", pvc.Name)
 	}
 }
 
@@ -587,6 +591,28 @@ func TestScheduledSuiteUpdate(t *testing.T) {
 	}
 
 	if err = f.WaitForCronJobWithSchedule(f.OperatorNamespace, suiteName, updatedSchedule); err != nil {
+		t.Fatal(err)
+	}
+
+	// Ensure that all the scans in the suite have finished and are marked as Done
+	err = f.WaitForSuiteScansStatus(f.OperatorNamespace, suiteName, compv1alpha1.PhaseDone, compv1alpha1.ResultCompliant)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Wait for one re-scan
+	err = f.WaitForReScanStatus(f.OperatorNamespace, workerScanName, compv1alpha1.PhaseDone)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify suitererunner resource limits and requests through Jobs
+	expectedResourceCpu := "10m"
+	expectedResourceMem := "20Mi"
+	expectedLimitCpu := "50m"
+	expectedLimitMem := "100Mi"
+	err = f.AssertSuiteRerunnerResourcesInJobs(f.OperatorNamespace, suiteName, expectedLimitCpu, expectedLimitMem, expectedResourceCpu, expectedResourceMem)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -874,6 +900,7 @@ func TestScheduledSuiteTimeoutFail(t *testing.T) {
 	suiteName := "test-scheduled-suite-timeout-fail"
 
 	workerScanName := fmt.Sprintf("%s-workers-scan", suiteName)
+	workerScanWithRetryName := fmt.Sprintf("%s-workers-scan-retry", suiteName)
 	selectWorkers := map[string]string{
 		"node-role.kubernetes.io/worker": "",
 	}
@@ -906,6 +933,24 @@ func TestScheduledSuiteTimeoutFail(t *testing.T) {
 						},
 					},
 				},
+				{
+					Name: workerScanWithRetryName,
+					ComplianceScanSpec: compv1alpha1.ComplianceScanSpec{
+						ContentImage: contentImagePath,
+						Profile:      "xccdf_org.ssgproject.content_profile_moderate",
+						Content:      framework.RhcosContentFile,
+						Rule:         "xccdf_org.ssgproject.content_rule_no_netrc_files",
+						NodeSelector: selectWorkers,
+						ComplianceScanSettings: compv1alpha1.ComplianceScanSettings{
+							MaxRetryOnTimeout: 1,
+							RawResultStorage: compv1alpha1.RawResultStorageSettings{
+								Rotation: 1,
+							},
+							Timeout: "1s",
+							Debug:   true,
+						},
+					},
+				},
 			},
 		},
 	}
@@ -921,6 +966,8 @@ func TestScheduledSuiteTimeoutFail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	// Test point 1: Verify timeout behavior without retry (MaxRetryOnTimeout: 0)
 	scan := &compv1alpha1.ComplianceScan{}
 	err = f.Client.Get(context.TODO(), types.NamespacedName{Name: workerScanName, Namespace: f.OperatorNamespace}, scan)
 	if err != nil {
@@ -928,6 +975,24 @@ func TestScheduledSuiteTimeoutFail(t *testing.T) {
 	}
 	if _, ok := scan.Annotations[compv1alpha1.ComplianceScanTimeoutAnnotation]; !ok {
 		t.Fatal("The scan should have the timeout annotation")
+	}
+
+	// Test point 2: Verify timeout behavior with retry (MaxRetryOnTimeout: 1)
+	scanWithRetry := &compv1alpha1.ComplianceScan{}
+	err = f.Client.Get(context.TODO(), types.NamespacedName{Name: workerScanWithRetryName, Namespace: f.OperatorNamespace}, scanWithRetry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := scanWithRetry.Annotations[compv1alpha1.ComplianceScanTimeoutAnnotation]; !ok {
+		t.Fatal("The scan with retry should have the timeout annotation")
+	}
+	// Verify that the retry mechanism worked: CurrentIndex should be 1 (initial + 1 retry)
+	if scanWithRetry.Status.CurrentIndex != 1 {
+		t.Fatalf("Expected CurrentIndex to be 1 (initial scan + 1 retry), got %d", scanWithRetry.Status.CurrentIndex)
+	}
+	// Verify error message indicates timeout
+	if !strings.Contains(scanWithRetry.Status.ErrorMessage, "Timeout") && !strings.Contains(scanWithRetry.Status.ErrorMessage, "timeout") {
+		t.Fatalf("Expected error message to contain 'Timeout', got: %s", scanWithRetry.Status.ErrorMessage)
 	}
 }
 
@@ -1098,7 +1163,61 @@ func TestTolerations(t *testing.T) {
 	}
 	defer removeTaintClosure()
 
-	suiteName := framework.GetObjNameFromTest(t)
+	// Test Phase 1: Automatic toleration injection (without explicit tolerations)
+	// This verifies that the Compliance Operator automatically adds tolerations
+	// to scan pods, allowing them to run on tainted nodes without user configuration.
+	suiteNameAuto := framework.GetObjNameFromTest(t) + "-auto"
+	scanNameAuto := suiteNameAuto
+	suiteAuto := &compv1alpha1.ComplianceSuite{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      suiteNameAuto,
+			Namespace: f.OperatorNamespace,
+		},
+		Spec: compv1alpha1.ComplianceSuiteSpec{
+			Scans: []compv1alpha1.ComplianceScanSpecWrapper{
+				{
+					ComplianceScanSpec: compv1alpha1.ComplianceScanSpec{
+						ContentImage: contentImagePath,
+						Profile:      "xccdf_org.ssgproject.content_profile_moderate",
+						Rule:         "xccdf_org.ssgproject.content_rule_no_netrc_files",
+						Content:      framework.RhcosContentFile,
+						NodeSelector: map[string]string{
+							// Schedule scan in this specific host
+							corev1.LabelHostname: taintedNode.Labels[corev1.LabelHostname],
+						},
+						ComplianceScanSettings: compv1alpha1.ComplianceScanSettings{
+							Debug: true,
+							//No ScanTolerations specified - testing automatic injection
+						},
+					},
+					Name: scanNameAuto,
+				},
+			},
+		},
+	}
+	if err := f.Client.Create(context.TODO(), suiteAuto, nil); err != nil {
+		t.Fatalf("failed to create suite %s: %s", suiteNameAuto, err)
+	}
+	defer f.Client.Delete(context.TODO(), suiteAuto)
+
+	err = f.WaitForSuiteScansStatus(f.OperatorNamespace, suiteNameAuto, compv1alpha1.PhaseDone, compv1alpha1.ResultCompliant)
+	if err != nil {
+		t.Fatalf("automatic toleration test failed: %s", err)
+	}
+
+	// Verify that all scanner pods have the expected tolerations (Phase 1 - automatic)
+	podsAuto, err := f.GetPodsForScan(scanNameAuto)
+	if err != nil {
+		t.Fatalf("failed to get pods: %s", err)
+	}
+	framework.AssertAllScannerPodsHaveToleration(t, podsAuto, func(tol corev1.Toleration) bool {
+		return (tol.Key == "" && tol.Operator == corev1.TolerationOpExists) ||
+			(tol.Key == taintKey && tol.Effect == corev1.TaintEffectNoSchedule)
+	}, fmt.Sprintf("expected wildcard or specific toleration for taint key %s", taintKey))
+
+	// Test Phase 2: Explicit toleration configuration
+	// This verifies that user-provided tolerations are respected and work correctly.
+	suiteName := framework.GetObjNameFromTest(t) + "-explicit"
 	scanName := suiteName
 	suite := &compv1alpha1.ComplianceSuite{
 		ObjectMeta: metav1.ObjectMeta{
@@ -1140,8 +1259,17 @@ func TestTolerations(t *testing.T) {
 
 	err = f.WaitForSuiteScansStatus(f.OperatorNamespace, suiteName, compv1alpha1.PhaseDone, compv1alpha1.ResultCompliant)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("explicit toleration test failed: %s", err)
 	}
+
+	// Verify that all scanner pods have the expected tolerations (Phase 2 - explicit)
+	podsExplicit, err := f.GetPodsForScan(scanName)
+	if err != nil {
+		t.Fatalf("failed to get pods: %s", err)
+	}
+	framework.AssertAllScannerPodsHaveToleration(t, podsExplicit, func(tol corev1.Toleration) bool {
+		return tol.Key == taintKey && tol.Effect == corev1.TaintEffectNoSchedule
+	}, fmt.Sprintf("expected toleration for taint key %s (explicit configuration)", taintKey))
 }
 
 func TestSuspendScanSetting(t *testing.T) {
@@ -1630,6 +1758,28 @@ func TestStrictNodeScanConfiguration(t *testing.T) {
 	if err := f.WaitForScanCleanup(); err != nil {
 		t.Fatalf("timed out waiting for ComplianceScans to be deleted: %s", err)
 	}
+
+	// Wait for the old ComplianceSuite to be fully garbage collected.
+	// WaitForScanCleanup only waits for ComplianceScan objects; the
+	// owning ComplianceSuite may still exist briefly. If we recreate
+	// the ScanSettingBinding before the old suite is gone, the
+	// PollImmediate below can observe the old suite's Phase=DONE
+	// instead of the new suite's empty Phase, causing a false failure.
+	if err := wait.PollImmediate(framework.RetryInterval, framework.Timeout, func() (bool, error) {
+		var oldSuite compv1alpha1.ComplianceSuite
+		err := f.Client.Get(context.TODO(), types.NamespacedName{Name: bindingName, Namespace: f.OperatorNamespace}, &oldSuite)
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		log.Printf("ComplianceSuite %s still exists, waiting for garbage collection", bindingName)
+		return false, nil
+	}); err != nil {
+		t.Fatalf("timed out waiting for old ComplianceSuite %s to be deleted: %v", bindingName, err)
+	}
+
 	// Patch ScanSetting to set strictNodeScan: true
 	strictTrue := true
 	scanSettingUpdate := &compv1alpha1.ScanSetting{}
@@ -1653,6 +1803,8 @@ func TestStrictNodeScanConfiguration(t *testing.T) {
 
 	suite := &compv1alpha1.ComplianceSuite{}
 	suiteKey := types.NamespacedName{Name: bindingName, Namespace: f.OperatorNamespace}
+	// Wait for the suite controller to set a phase: a suite it hasn't
+	// reconciled yet has none.
 	if err := wait.PollImmediate(framework.RetryInterval, framework.Timeout, func() (bool, error) {
 		err := f.Client.Get(context.TODO(), suiteKey, suite)
 		if apierrors.IsNotFound(err) {
@@ -1661,9 +1813,9 @@ func TestStrictNodeScanConfiguration(t *testing.T) {
 		if err != nil {
 			return false, err
 		}
-		return true, nil
+		return suite.Status.Phase != "", nil
 	}); err != nil {
-		t.Fatalf("timed out waiting for ComplianceSuite %s to be created: %v", bindingName, err)
+		t.Fatalf("timed out waiting for ComplianceSuite %s to be created and get a phase: %v", bindingName, err)
 	}
 
 	// With strictNodeScan: true and an unschedulable node, the suite should remain PENDING for 30 seconds
@@ -1677,4 +1829,2560 @@ func TestStrictNodeScanConfiguration(t *testing.T) {
 		}
 		time.Sleep(framework.RetryInterval)
 	}
+}
+
+func TestSuiteWithInvalidScheduleShowsError(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+	suiteName := "test-suite-with-invalid-schedule"
+	testSuite := &compv1alpha1.ComplianceSuite{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      suiteName,
+			Namespace: f.OperatorNamespace,
+		},
+		Spec: compv1alpha1.ComplianceSuiteSpec{
+			ComplianceSuiteSettings: compv1alpha1.ComplianceSuiteSettings{
+				AutoApplyRemediations: false,
+				Schedule:              "This is WRONG",
+			},
+			Scans: []compv1alpha1.ComplianceScanSpecWrapper{
+				{
+					Name: fmt.Sprintf("%s-workers-scan", suiteName),
+					ComplianceScanSpec: compv1alpha1.ComplianceScanSpec{
+						ContentImage: contentImagePath,
+						Profile:      "xccdf_org.ssgproject.content_profile_moderate",
+						Content:      framework.RhcosContentFile,
+						ComplianceScanSettings: compv1alpha1.ComplianceScanSettings{
+							Debug: true,
+						},
+						NodeSelector: map[string]string{
+							"node-role.kubernetes.io/worker": "",
+						},
+					},
+				},
+			},
+		},
+	}
+	// use Context's create helper to create the object and add a cleanup function for the new object
+	err := f.Client.Create(context.TODO(), testSuite, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), testSuite)
+
+	err = f.WaitForSuiteScansStatus(f.OperatorNamespace, suiteName, compv1alpha1.PhaseDone, compv1alpha1.ResultError)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.SuiteErrorMessageMatchesRegex(f.OperatorNamespace, suiteName, "Suite was invalid: .*")
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestScheduledSuitePlatformNoStorage(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+	suiteName := "test-scheduled-suite-platform-no-storage"
+	platformScanName := fmt.Sprintf("%s-platform-scan", suiteName)
+
+	falseValue := false
+	testSuite := &compv1alpha1.ComplianceSuite{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      suiteName,
+			Namespace: f.OperatorNamespace,
+		},
+		Spec: compv1alpha1.ComplianceSuiteSpec{
+			ComplianceSuiteSettings: compv1alpha1.ComplianceSuiteSettings{
+				AutoApplyRemediations: false,
+			},
+			Scans: []compv1alpha1.ComplianceScanSpecWrapper{
+				{
+					Name: platformScanName,
+					ComplianceScanSpec: compv1alpha1.ComplianceScanSpec{
+						ContentImage: contentImagePath,
+						Profile:      "xccdf_org.ssgproject.content_profile_moderate",
+						Content:      framework.OcpContentFile,
+						Rule:         "xccdf_org.ssgproject.content_rule_ocp_idp_no_htpasswd",
+						ScanType:     compv1alpha1.ScanTypePlatform,
+						ComplianceScanSettings: compv1alpha1.ComplianceScanSettings{
+							RawResultStorage: compv1alpha1.RawResultStorageSettings{
+								Enabled: &falseValue,
+							},
+							Debug: true,
+						},
+					},
+				},
+			},
+		},
+	}
+
+	err := f.Client.Create(context.TODO(), testSuite, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), testSuite)
+
+	// Ensure that all the scans in the suite have finished and are marked as
+	// Done. The rule is compliant unless the cluster OAuth has an htpasswd
+	// identity provider, which TestPlatformAndNodeSuiteScan adds for a while.
+	// This test is about the storage, so it takes either result instead of
+	// waiting for that test to finish.
+	err = f.WaitForSuiteScansStatusAnyResult(f.OperatorNamespace, suiteName, compv1alpha1.PhaseDone, compv1alpha1.ResultCompliant, compv1alpha1.ResultNonCompliant)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pvcList := &corev1.PersistentVolumeClaimList{}
+	err = f.Client.List(context.TODO(), pvcList, client.InNamespace(f.OperatorNamespace), client.MatchingLabels(map[string]string{
+		compv1alpha1.ComplianceScanLabel: platformScanName,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pvc := range pvcList.Items {
+		t.Fatalf("Found unexpected PVC %s", pvc.Name)
+	}
+}
+
+// Verifies that setting timeout to "0s" disables the timeout functionality
+func TestTimeoutDisabledWithZeroValue(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+
+	// Create a new ScanSetting with timeout set to 0s (disabled)
+	scanSettingName := framework.GetObjNameFromTest(t) + "-scansetting"
+	scanSetting := compv1alpha1.ScanSetting{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      scanSettingName,
+			Namespace: f.OperatorNamespace,
+		},
+		ComplianceSuiteSettings: compv1alpha1.ComplianceSuiteSettings{
+			AutoApplyRemediations: false,
+		},
+		ComplianceScanSettings: compv1alpha1.ComplianceScanSettings{
+			Timeout: "0s",
+		},
+		Roles: []string{"master", "worker"},
+	}
+	if err := f.Client.Create(context.TODO(), &scanSetting, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), &scanSetting)
+
+	// The timeout doesn't depend on the profile: a TailoredProfile of
+	// ocp4-moderate gives this test a scan of its own, so it needs no scan
+	// lock while other tests bind ocp4-moderate by name.
+	tp := f.ExtendingTailoredProfile(t, framework.GetObjNameFromTest(t), "ocp4-moderate")
+
+	// Bind the ScanSetting to it
+	bindingName := framework.GetObjNameFromTest(t) + "-binding"
+	scanSettingBinding := compv1alpha1.ScanSettingBinding{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      bindingName,
+			Namespace: f.OperatorNamespace,
+		},
+		Profiles: []compv1alpha1.NamedObjectReference{
+			{
+				Name:     tp.Name,
+				Kind:     "TailoredProfile",
+				APIGroup: "compliance.openshift.io/v1alpha1",
+			},
+		},
+		SettingsRef: &compv1alpha1.NamedObjectReference{
+			Name:     scanSetting.Name,
+			Kind:     "ScanSetting",
+			APIGroup: "compliance.openshift.io/v1alpha1",
+		},
+	}
+	if err := f.Client.Create(context.TODO(), &scanSettingBinding, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), &scanSettingBinding)
+
+	// Wait for the scan to complete successfully
+	// With timeout set to 0s, the scan should not timeout and complete normally
+	if err := f.WaitForSuiteScansStatus(f.OperatorNamespace, bindingName, compv1alpha1.PhaseDone, compv1alpha1.ResultNonCompliant); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify that scans do not have the timeout annotation
+	suite := &compv1alpha1.ComplianceSuite{}
+	key := types.NamespacedName{Name: bindingName, Namespace: f.OperatorNamespace}
+	if err := f.Client.Get(context.TODO(), key, suite); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, scanStatus := range suite.Status.ScanStatuses {
+		// Verify the scan does not have the timeout annotation
+		scan := &compv1alpha1.ComplianceScan{}
+		scanKey := types.NamespacedName{Name: scanStatus.Name, Namespace: f.OperatorNamespace}
+		if err := f.Client.Get(context.TODO(), scanKey, scan); err != nil {
+			t.Fatalf("failed to get scan %s: %s", scanStatus.Name, err)
+		}
+		if _, hasTimeout := scan.Annotations[compv1alpha1.ComplianceScanTimeoutAnnotation]; hasTimeout {
+			t.Fatalf("scan %s should not have timeout annotation when timeout is disabled (0s), but it does", scanStatus.Name)
+		}
+	}
+}
+
+func TestScanSettingBinding(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+	// Binds rhcos4-e8 and rhcos4-moderate by name (the Profiles looked up
+	// below), and TestScanHasProfileGUID binds rhcos4-moderate while it runs
+	// in parallel.
+	f.HoldScanLocks(t, "rhcos4-e8", "rhcos4-moderate")
+	objName := framework.GetObjNameFromTest(t)
+	const defaultCpuLimit = "100m"
+	const testMemoryLimit = "432Mi"
+
+	rhcosPb := &compv1alpha1.ProfileBundle{}
+	err := f.Client.Get(context.TODO(), types.NamespacedName{Name: "rhcos4", Namespace: f.OperatorNamespace}, rhcosPb)
+	if err != nil {
+		t.Fatalf("unable to get rhcos4 profile bundle required for test: %s", err)
+	}
+
+	rhcos4e8profile := &compv1alpha1.Profile{}
+	key := types.NamespacedName{Namespace: f.OperatorNamespace, Name: rhcosPb.Name + "-e8"}
+	if err := f.Client.Get(context.TODO(), key, rhcos4e8profile); err != nil {
+		t.Fatal(err)
+	}
+
+	rhcos4moderateprofile := &compv1alpha1.Profile{}
+	moderateKey := types.NamespacedName{Namespace: f.OperatorNamespace, Name: rhcosPb.Name + "-moderate"}
+	if err := f.Client.Get(context.TODO(), moderateKey, rhcos4moderateprofile); err != nil {
+		t.Fatal(err)
+	}
+
+	scanSettingName := objName + "-setting"
+	scanSetting := compv1alpha1.ScanSetting{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      scanSettingName,
+			Namespace: f.OperatorNamespace,
+		},
+		ComplianceSuiteSettings: compv1alpha1.ComplianceSuiteSettings{
+			AutoApplyRemediations: false,
+		},
+		ComplianceScanSettings: compv1alpha1.ComplianceScanSettings{
+			Debug: true,
+			ScanLimits: map[corev1.ResourceName]resource.Quantity{
+				corev1.ResourceMemory: resource.MustParse(testMemoryLimit),
+			},
+		},
+		Roles: []string{"master", "worker"},
+	}
+
+	if err := f.Client.Create(context.TODO(), &scanSetting, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), &scanSetting)
+
+	scanSettingBindingName := "generated-suite"
+	scanSettingBinding := compv1alpha1.ScanSettingBinding{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      scanSettingBindingName,
+			Namespace: f.OperatorNamespace,
+		},
+		Profiles: []compv1alpha1.NamedObjectReference{
+			// TODO: test also OCP profile when it works completely
+			{
+				Name:     rhcos4e8profile.Name,
+				Kind:     "Profile",
+				APIGroup: "compliance.openshift.io/v1alpha1",
+			},
+			{
+				Name:     rhcos4moderateprofile.Name,
+				Kind:     "Profile",
+				APIGroup: "compliance.openshift.io/v1alpha1",
+			},
+		},
+		SettingsRef: &compv1alpha1.NamedObjectReference{
+			Name:     scanSetting.Name,
+			Kind:     "ScanSetting",
+			APIGroup: "compliance.openshift.io/v1alpha1",
+		},
+	}
+
+	if err := f.Client.Create(context.TODO(), &scanSettingBinding, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), &scanSettingBinding)
+
+	// Wait until the suite finishes, thus verifying the suite exists
+	err = f.WaitForSuiteScansStatus(f.OperatorNamespace, scanSettingBindingName, compv1alpha1.PhaseDone, compv1alpha1.ResultNonCompliant)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	masterScanKey := types.NamespacedName{Namespace: f.OperatorNamespace, Name: rhcos4e8profile.Name + "-master"}
+	masterScan := &compv1alpha1.ComplianceScan{}
+	if err := f.Client.Get(context.TODO(), masterScanKey, masterScan); err != nil {
+		t.Fatal(err)
+	}
+
+	if masterScan.Spec.Debug != true {
+		t.Fatal("Expected that the settings set debug to true in master scan")
+	}
+
+	workerScanKey := types.NamespacedName{Namespace: f.OperatorNamespace, Name: rhcos4e8profile.Name + "-worker"}
+	workerScan := &compv1alpha1.ComplianceScan{}
+	if err := f.Client.Get(context.TODO(), workerScanKey, workerScan); err != nil {
+		t.Fatal(err)
+	}
+
+	if workerScan.Spec.Debug != true {
+		t.Fatal("Expected that the settings set debug to true in workers scan")
+	}
+
+	moderateMasterScanKey := types.NamespacedName{Namespace: f.OperatorNamespace, Name: rhcos4moderateprofile.Name + "-master"}
+	moderateMasterScan := &compv1alpha1.ComplianceScan{}
+	if err := f.Client.Get(context.TODO(), moderateMasterScanKey, moderateMasterScan); err != nil {
+		t.Fatal(err)
+	}
+
+	if moderateMasterScan.Spec.Debug != true {
+		t.Fatal("Expected that the settings set debug to true in moderate master scan")
+	}
+
+	moderateWorkerScanKey := types.NamespacedName{Namespace: f.OperatorNamespace, Name: rhcos4moderateprofile.Name + "-worker"}
+	moderateWorkerScan := &compv1alpha1.ComplianceScan{}
+	if err := f.Client.Get(context.TODO(), moderateWorkerScanKey, moderateWorkerScan); err != nil {
+		t.Fatal(err)
+	}
+
+	if moderateWorkerScan.Spec.Debug != true {
+		t.Fatal("Expected that the settings set debug to true in moderate worker scan")
+	}
+
+	podList := &corev1.PodList{}
+	if err := f.Client.List(context.TODO(), podList, client.InNamespace(f.OperatorNamespace), client.MatchingLabels(map[string]string{
+		"workload": "scanner",
+	})); err != nil {
+		t.Fatal(err)
+	}
+	// check if the scanning pod has properly been created and has limits set
+	for _, pod := range podList.Items {
+		if strings.Contains(pod.Name, masterScan.Name) || strings.Contains(pod.Name, workerScan.Name) ||
+			strings.Contains(pod.Name, moderateMasterScan.Name) || strings.Contains(pod.Name, moderateWorkerScan.Name) {
+			if err := framework.WaitForPod(framework.CheckPodLimit(f.KubeClient, pod.Name, f.OperatorNamespace, defaultCpuLimit, testMemoryLimit)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+}
+
+func TestScanSettingBindingUsesDefaultScanSetting(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+	objName := framework.GetObjNameFromTest(t)
+	// The default ScanSetting doesn't depend on the profile: a TailoredProfile
+	// of ocp4-cis gives this test a scan of its own, so it needs no scan lock
+	// while other tests bind ocp4-cis by name.
+	tp := f.ExtendingTailoredProfile(t, objName, "ocp4-cis")
+	scanSettingBindingName := objName + "-binding"
+	scanSettingBinding := compv1alpha1.ScanSettingBinding{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      scanSettingBindingName,
+			Namespace: f.OperatorNamespace,
+		},
+		Profiles: []compv1alpha1.NamedObjectReference{
+			{
+				Name:     tp.Name,
+				Kind:     "TailoredProfile",
+				APIGroup: "compliance.openshift.io/v1alpha1",
+			},
+		},
+	}
+	if err := f.Client.Create(context.TODO(), &scanSettingBinding, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), &scanSettingBinding)
+
+	// Wait until the suite finishes
+	err := f.WaitForSuiteScansStatus(f.OperatorNamespace, scanSettingBindingName, compv1alpha1.PhaseDone, compv1alpha1.ResultNonCompliant)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bindingKey := types.NamespacedName{Namespace: f.OperatorNamespace, Name: scanSettingBindingName}
+	binding := &compv1alpha1.ScanSettingBinding{}
+	if err := f.Client.Get(context.TODO(), bindingKey, binding); err != nil {
+		t.Fatal(err)
+	}
+
+	// Make sure the binding used the `default` ScanSetting.
+	if binding.SettingsRef.Name != "default" {
+		t.Fatal("Expected the settings reference to use the default ScanSetting")
+	}
+}
+
+func TestNonExistentDeprecatedProfile(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+
+	scanName := framework.GetObjNameFromTest(t)
+	testScan := &compv1alpha1.ComplianceScan{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      scanName,
+			Namespace: f.OperatorNamespace,
+		},
+		Spec: compv1alpha1.ComplianceScanSpec{
+			Profile:      "xccdf_org.ssgproject.content_profile_non_existing_profile",
+			Content:      framework.OcpContentFile,
+			ContentImage: contentImagePath,
+			ComplianceScanSettings: compv1alpha1.ComplianceScanSettings{
+				Debug: true,
+			},
+		},
+	}
+	// use Context's create helper to create the object and add a cleanup function for the new object
+	err := f.Client.Create(context.TODO(), testScan, nil)
+	if err != nil {
+		t.Fatalf("failed to create scan %s: %s", scanName, err)
+	}
+	defer f.Client.Delete(context.TODO(), testScan)
+
+	// The profile deprecation warning is sent out during Pending phase
+	err = f.WaitForScanStatus(f.OperatorNamespace, scanName, compv1alpha1.PhaseDone)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = f.AssertScanIsInError(scanName, f.OperatorNamespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err = f.Client.Get(context.TODO(), types.NamespacedName{Name: scanName, Namespace: f.OperatorNamespace}, testScan); err != nil {
+		t.Fatal(err)
+	}
+	if testScan.Status.ErrorMessage != "Could not check whether the Profile used by ComplianceScan is deprecated" {
+		t.Fatal(errors.New("expected error message to be from failed profile deprecation check"))
+	}
+}
+func TestScanProducesRemediationsAndLabels(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+	bindingName := framework.GetObjNameFromTest(t)
+	tpName := framework.GetObjNameFromTest(t)
+
+	// When using a profile directly, the profile name gets re-used
+	// in the scan. By using a tailored profile we ensure that
+	// the scan is unique and we get no clashes.
+	tp := &compv1alpha1.TailoredProfile{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      tpName,
+			Namespace: f.OperatorNamespace,
+		},
+		Spec: compv1alpha1.TailoredProfileSpec{
+			Title:       t.Name(),
+			Description: t.Name(),
+			Extends:     "ocp4-e8",
+		},
+	}
+
+	createTPErr := f.Client.Create(context.TODO(), tp, nil)
+	if createTPErr != nil {
+		t.Fatal(createTPErr)
+	}
+	defer f.Client.Delete(context.TODO(), tp)
+	scanSettingBinding := compv1alpha1.ScanSettingBinding{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      bindingName,
+			Namespace: f.OperatorNamespace,
+		},
+		Profiles: []compv1alpha1.NamedObjectReference{
+			{
+				Name:     tpName,
+				Kind:     "TailoredProfile",
+				APIGroup: "compliance.openshift.io/v1alpha1",
+			},
+		},
+		SettingsRef: &compv1alpha1.NamedObjectReference{
+			Name:     "default",
+			Kind:     "ScanSetting",
+			APIGroup: "compliance.openshift.io/v1alpha1",
+		},
+	}
+	// use Context's create helper to create the object and add a cleanup function for the new object
+	err := f.Client.Create(context.TODO(), &scanSettingBinding, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), &scanSettingBinding)
+	if err := f.WaitForSuiteScansStatus(f.OperatorNamespace, bindingName, compv1alpha1.PhaseDone, compv1alpha1.ResultNonCompliant); err != nil {
+		t.Fatal(err)
+	}
+
+	// Since the scan was not compliant, there should be some remediations and none
+	// of them should be an error
+	inNs := client.InNamespace(f.OperatorNamespace)
+	withLabel := client.MatchingLabels{compv1alpha1.SuiteLabel: bindingName}
+	fmt.Println(inNs, withLabel)
+	remList := &compv1alpha1.ComplianceRemediationList{}
+	err = f.Client.List(context.TODO(), remList, inNs, withLabel)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(remList.Items) == 0 {
+		t.Fatal("expected at least one remediation")
+	}
+	for _, rem := range remList.Items {
+		if rem.Status.ApplicationState != compv1alpha1.RemediationNotApplied {
+			t.Fatal("expected all remediations are unapplied when scan finishes")
+		}
+	}
+	// Verify ComplianceCheckResult labels are correctly set
+	// Get all checks from the suite to verify label functionality
+	checkList := &compv1alpha1.ComplianceCheckResultList{}
+	err = f.Client.List(context.TODO(), checkList, inNs, withLabel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(checkList.Items) == 0 {
+		t.Fatal("expected at least one check result")
+	}
+	// Verify all required labels are present on every check result
+	// For some labels we can verify the exact value
+	labelsWithValues := map[string]string{
+		compv1alpha1.SuiteLabel:          bindingName,
+		compv1alpha1.ComplianceScanLabel: bindingName,
+	}
+	// For other labels we just verify they are present (non-empty)
+	labelsPresenceOnly := []string{
+		compv1alpha1.ComplianceCheckResultSeverityLabel,
+		compv1alpha1.ComplianceCheckResultStatusLabel,
+	}
+	for _, check := range checkList.Items {
+		// Check labels with specific expected values
+		for label, expected := range labelsWithValues {
+			if check.Labels[label] != expected {
+				t.Fatalf("check %s label %s: got %q, want %q", check.Name, label, check.Labels[label], expected)
+			}
+		}
+		// Check labels that must be present (non-empty)
+		for _, label := range labelsPresenceOnly {
+			if check.Labels[label] == "" {
+				t.Fatalf("check %s is missing label %s", check.Name, label)
+			}
+		}
+	}
+}
+func TestSingleScanWithStorageSucceeds(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+	scanName := framework.GetObjNameFromTest(t)
+	t.Logf("Creating ComplianceScan %s with storage size 2Gi", scanName)
+	testScan := &compv1alpha1.ComplianceScan{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      scanName,
+			Namespace: f.OperatorNamespace,
+		},
+		Spec: compv1alpha1.ComplianceScanSpec{
+			Profile:      "xccdf_org.ssgproject.content_profile_moderate",
+			Content:      framework.RhcosContentFile,
+			ContentImage: contentImagePath,
+			Rule:         "xccdf_org.ssgproject.content_rule_no_netrc_files",
+			ComplianceScanSettings: compv1alpha1.ComplianceScanSettings{
+				RawResultStorage: compv1alpha1.RawResultStorageSettings{
+					Size: "2Gi",
+				},
+				Debug: true,
+			},
+		},
+	}
+	// use Context's create helper to create the object and add a cleanup function for the new object
+	err := f.Client.Create(context.TODO(), testScan, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), testScan)
+	t.Logf("Waiting for scan %s to reach phase Done", scanName)
+	err = f.WaitForScanStatus(f.OperatorNamespace, scanName, compv1alpha1.PhaseDone)
+	if err != nil {
+		t.Fatalf("Scan %s did not reach Done phase: %v", scanName, err)
+	}
+	t.Logf("Scan %s reached Done phase", scanName)
+
+	t.Logf("Asserting scan %s is compliant", scanName)
+	err = f.AssertScanIsCompliant(scanName, f.OperatorNamespace)
+	if err != nil {
+		t.Fatalf("Scan %s is not compliant: %v", scanName, err)
+	}
+	t.Logf("Asserting scan %s has valid PVC reference with size 2Gi", scanName)
+	err = f.AssertScanHasValidPVCReferenceWithSize(scanName, "2Gi", f.OperatorNamespace)
+	if err != nil {
+		t.Fatalf("Scan %s PVC reference check failed: %v", scanName, err)
+	}
+	t.Logf("Asserting ARF report exists in PVC for scan %s", scanName)
+	err = f.AssertARFReportExistsInPVC(t, scanName, f.OperatorNamespace)
+	if err != nil {
+		t.Fatalf("Scan %s ARF report check failed: %v", scanName, err)
+	}
+	t.Logf("All assertions passed for scan %s", scanName)
+}
+
+func TestScanWithUnexistentResourceFails(t *testing.T) {
+	// This tests scan behavior when Kubernetes resource doesn't exist
+	// The data stream, content image and profile all exist
+	t.Parallel()
+	f := framework.Global
+	pbName := framework.GetObjNameFromTest(t)
+	var unexistentImage = fmt.Sprintf("%s:%s", brokenContentImagePath, "unexistent_resource")
+	origPb, err := f.CreateProfileBundle(pbName, unexistentImage, framework.UnexistentResourceContentFile)
+	if err != nil {
+		t.Fatalf("failed to create ProfileBundle: %s", err)
+	}
+	// This should get cleaned up at the end of the test
+	defer f.Client.Delete(context.TODO(), origPb)
+	if err = f.WaitForProfileBundleStatus(pbName, compv1alpha1.DataStreamValid); err != nil {
+		t.Fatalf("failed waiting for the ProfileBundle to become available: %s", err)
+	}
+
+	scanName := framework.GetObjNameFromTest(t)
+	testScan := &compv1alpha1.ComplianceScan{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      scanName,
+			Namespace: f.OperatorNamespace,
+		},
+		Spec: compv1alpha1.ComplianceScanSpec{
+			Profile:      "xccdf_org.ssgproject.content_profile_test",
+			Content:      framework.UnexistentResourceContentFile,
+			ContentImage: unexistentImage,
+			Rule:         "xccdf_org.ssgproject.content_rule_api_server_unexistent_resource",
+			ScanType:     compv1alpha1.ScanTypePlatform,
+		},
+	}
+	// use Context's create helper to create the object and add a cleanup function for the new object
+	err = f.Client.Create(context.TODO(), testScan, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), testScan)
+	err = f.WaitForScanStatus(f.OperatorNamespace, scanName, compv1alpha1.PhaseDone)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = f.AssertScanIsNonCompliant(scanName, f.OperatorNamespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err = f.ScanHasWarnings(scanName, f.OperatorNamespace); err != nil {
+		t.Fatal(err)
+	}
+
+	// Validate exit-code is "2"
+	exitCode, _, err := f.GetScanExitCodeAndErrorMsg(scanName, f.OperatorNamespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedExitCode := "2"
+	if exitCode != expectedExitCode {
+		t.Fatalf("Expected ConfigMap exit-code to be '%s', but got: '%s'", expectedExitCode, exitCode)
+	}
+}
+
+func TestScanWithInvalidScanTypeFails(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+	scanName := framework.GetObjNameFromTest(t)
+	testScan := &compv1alpha1.ComplianceScan{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      scanName,
+			Namespace: f.OperatorNamespace,
+		},
+		Spec: compv1alpha1.ComplianceScanSpec{
+			Profile:      "xccdf_org.ssgproject.content_profile_moderate",
+			Content:      "ssg-ocp4-non-existent.xml",
+			ContentImage: contentImagePath,
+			ScanType:     "BadScanType",
+			ComplianceScanSettings: compv1alpha1.ComplianceScanSettings{
+				Debug: true,
+			},
+		},
+	}
+	// use Context's create helper to create the object and add a cleanup function for the new object
+	err := f.Client.Create(context.TODO(), testScan, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), testScan)
+	err = f.WaitForScanStatus(f.OperatorNamespace, scanName, compv1alpha1.PhaseDone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.AssertScanIsInError(scanName, f.OperatorNamespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestScanWithInvalidContentFails(t *testing.T) {
+	// This test logs a "Could not get Profile" error, but that is expected
+	t.Parallel()
+	f := framework.Global
+	scanName := "test-scan-w-invalid-content"
+	exampleComplianceScan := &compv1alpha1.ComplianceScan{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      scanName,
+			Namespace: f.OperatorNamespace,
+		},
+		Spec: compv1alpha1.ComplianceScanSpec{
+			Profile:      "xccdf_org.ssgproject.content_profile_moderate",
+			Content:      "ssg-ocp4-non-existent.xml",
+			ContentImage: contentImagePath,
+			ComplianceScanSettings: compv1alpha1.ComplianceScanSettings{
+				Debug: true,
+			},
+		},
+	}
+	// use Context's create helper to create the object and add a cleanup function for the new object
+	err := f.Client.Create(context.TODO(), exampleComplianceScan, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), exampleComplianceScan)
+	err = f.WaitForScanStatus(f.OperatorNamespace, scanName, compv1alpha1.PhaseDone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.AssertScanIsInError(scanName, f.OperatorNamespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSingleScanSucceeds(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+
+	scanName := framework.GetObjNameFromTest(t)
+	testScan := &compv1alpha1.ComplianceScan{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      scanName,
+			Namespace: f.OperatorNamespace,
+		},
+		Spec: compv1alpha1.ComplianceScanSpec{
+			Profile:      "xccdf_org.ssgproject.content_profile_moderate",
+			Content:      framework.RhcosContentFile,
+			ContentImage: contentImagePath,
+			Rule:         "xccdf_org.ssgproject.content_rule_no_netrc_files",
+			ComplianceScanSettings: compv1alpha1.ComplianceScanSettings{
+				Debug: true,
+			},
+		},
+	}
+	// use Context's create helper to create the object and add a cleanup function for the new object
+	err := f.Client.Create(context.TODO(), testScan, nil)
+	if err != nil {
+		t.Fatalf("failed to create scan %s: %s", scanName, err)
+	}
+	defer f.Client.Delete(context.TODO(), testScan)
+
+	// Verify scanner container security capabilities during running phase
+	err = f.WaitForScanStatus(f.OperatorNamespace, scanName, compv1alpha1.PhaseRunning)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Assert scanner container has correct capabilities (drops all, only has CAP_SYS_CHROOT)
+	pods, err := f.GetPodsForScan(scanName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pods) < 1 {
+		t.Fatal("No scanner pods found for the scan")
+	}
+
+	// Find the scanner container and verify its capabilities
+	found := false
+	for _, pod := range pods {
+		for _, container := range pod.Spec.Containers {
+			if container.Name == "scanner" {
+				found = true
+				if container.SecurityContext == nil {
+					t.Fatal("Scanner container has no security context")
+				}
+				if container.SecurityContext.Capabilities == nil {
+					t.Fatal("Scanner container has no capabilities configuration")
+				}
+
+				// Verify privileged mode is false
+				if container.SecurityContext.Privileged != nil && *container.SecurityContext.Privileged {
+					t.Fatal("Expected scanner container to run in non-privileged mode")
+				}
+
+				// Verify all capabilities are dropped
+				droppedCaps := container.SecurityContext.Capabilities.Drop
+				if len(droppedCaps) != 1 || string(droppedCaps[0]) != "ALL" {
+					t.Fatalf("Expected scanner container to drop ALL capabilities, got: %v", droppedCaps)
+				}
+
+				// Verify CAP_SYS_CHROOT and CAP_SYS_ADMIN are added
+				addedCaps := container.SecurityContext.Capabilities.Add
+				if len(addedCaps) != 2 {
+					t.Fatalf("Expected scanner container to have CAP_SYS_CHROOT and CAP_SYS_ADMIN capabilities, got: %v", addedCaps)
+				}
+				hasChroot := false
+				hasSysAdmin := false
+				for _, cap := range addedCaps {
+					if string(cap) == "CAP_SYS_CHROOT" {
+						hasChroot = true
+					}
+					if string(cap) == "CAP_SYS_ADMIN" {
+						hasSysAdmin = true
+					}
+				}
+				if !hasChroot || !hasSysAdmin {
+					t.Fatalf("Expected scanner container to have both CAP_SYS_CHROOT and CAP_SYS_ADMIN capabilities, got: %v", addedCaps)
+				}
+				break
+			}
+		}
+		if found {
+			break
+		}
+	}
+
+	if !found {
+		t.Fatal("Scanner container not found in any pod")
+	}
+
+	err = f.WaitForScanStatus(f.OperatorNamespace, scanName, compv1alpha1.PhaseDone)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = f.AssertScanIsCompliant(scanName, f.OperatorNamespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	aggrString := fmt.Sprintf("compliance_operator_compliance_scan_status_total{name=\"%s\",phase=\"AGGREGATING\",result=\"NOT-AVAILABLE\"}", scanName)
+	metricsSet := map[string]int{
+		fmt.Sprintf("compliance_operator_compliance_scan_status_total{name=\"%s\",phase=\"DONE\",result=\"COMPLIANT\"}", scanName):          1,
+		fmt.Sprintf("compliance_operator_compliance_scan_status_total{name=\"%s\",phase=\"LAUNCHING\",result=\"NOT-AVAILABLE\"}", scanName): 1,
+		fmt.Sprintf("compliance_operator_compliance_scan_status_total{name=\"%s\",phase=\"PENDING\",result=\"\"}", scanName):                1,
+		fmt.Sprintf("compliance_operator_compliance_scan_status_total{name=\"%s\",phase=\"RUNNING\",result=\"NOT-AVAILABLE\"}", scanName):   1,
+	}
+
+	var metErr error
+	// Aggregating may be variable, could be registered 1 to 3 times.
+	for i := 1; i < 4; i++ {
+		metricsSet[aggrString] = i
+		err = framework.AssertEachMetric(f.OperatorNamespace, metricsSet)
+		if err == nil {
+			metErr = nil
+			break
+		}
+		metErr = err
+	}
+
+	if metErr != nil {
+		t.Fatalf("failed to assert metrics for scan %s: %s\n", scanName, metErr)
+	}
+
+	err = f.AssertScanHasValidPVCReference(scanName, f.OperatorNamespace)
+	if err != nil {
+		t.Fatalf("failed to assert PVC reference for scan %s: %s", scanName, err)
+	}
+
+	// Validate exit-code is "0"
+	exitCode, _, err := f.GetScanExitCodeAndErrorMsg(scanName, f.OperatorNamespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedExitCode := "0"
+	if exitCode != expectedExitCode {
+		t.Fatalf("Expected ConfigMap exit-code to be '%s', but got: '%s'", expectedExitCode, exitCode)
+	}
+}
+func TestSingleScanTimestamps(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+
+	scanName := framework.GetObjNameFromTest(t)
+	testScan := &compv1alpha1.ComplianceScan{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      scanName,
+			Namespace: f.OperatorNamespace,
+		},
+		Spec: compv1alpha1.ComplianceScanSpec{
+			Profile:      "xccdf_org.ssgproject.content_profile_moderate",
+			Content:      framework.RhcosContentFile,
+			ContentImage: contentImagePath,
+			Rule:         "xccdf_org.ssgproject.content_rule_no_netrc_files",
+			ComplianceScanSettings: compv1alpha1.ComplianceScanSettings{
+				Debug: true,
+			},
+		},
+	}
+	// use Context's create helper to create the object and add a cleanup function for the new object
+	err := f.Client.Create(context.TODO(), testScan, nil)
+	if err != nil {
+		t.Fatalf("failed to create scan %s: %s", scanName, err)
+	}
+	defer f.Client.Delete(context.TODO(), testScan)
+
+	err = f.WaitForScanStatus(f.OperatorNamespace, scanName, compv1alpha1.PhaseDone)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// assertComplianceCheckResultTimestamps checks that the timestamps are set
+	// and that they are set to the same value of startTimestamp of the scan
+	err = f.AssertComplianceCheckResultTimestamps(scanName, f.OperatorNamespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// rerun the scan
+	err = f.ReRunScan(scanName, f.OperatorNamespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.WaitForScanStatus(f.OperatorNamespace, scanName, compv1alpha1.PhaseDone)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// assertComplianceCheckResultTimestamps checks that the timestamps are set
+	// and that they are set to the same value of startTimestamp of the scan
+	err = f.AssertComplianceCheckResultTimestamps(scanName, f.OperatorNamespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+}
+
+func TestScanWithInvalidProfileFails(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+	scanName := "test-scan-w-invalid-profile"
+	exampleComplianceScan := &compv1alpha1.ComplianceScan{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      scanName,
+			Namespace: f.OperatorNamespace,
+		},
+		Spec: compv1alpha1.ComplianceScanSpec{
+			Profile:      "xccdf_org.ssgproject.content_profile_coreos-unexistent",
+			Content:      framework.RhcosContentFile,
+			ContentImage: contentImagePath,
+			ComplianceScanSettings: compv1alpha1.ComplianceScanSettings{
+				Debug: true,
+			},
+		},
+	}
+	// use Context's create helper to create the object and add a cleanup function for the new object
+	err := f.Client.Create(context.TODO(), exampleComplianceScan, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), exampleComplianceScan)
+	err = f.WaitForScanStatus(f.OperatorNamespace, scanName, compv1alpha1.PhaseDone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.AssertScanIsInError(scanName, f.OperatorNamespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMissingPodInRunningState(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+	scanName := "test-missing-pod-scan"
+	exampleComplianceScan := &compv1alpha1.ComplianceScan{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      scanName,
+			Namespace: f.OperatorNamespace,
+		},
+		Spec: compv1alpha1.ComplianceScanSpec{
+			Profile:      "xccdf_org.ssgproject.content_profile_moderate",
+			Content:      framework.RhcosContentFile,
+			ContentImage: contentImagePath,
+			Rule:         "xccdf_org.ssgproject.content_rule_no_netrc_files",
+			ComplianceScanSettings: compv1alpha1.ComplianceScanSettings{
+				Debug: true,
+			},
+		},
+	}
+	// use Context's create helper to create the object and add a cleanup function for the new object
+	err := f.Client.Create(context.TODO(), exampleComplianceScan, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), exampleComplianceScan)
+
+	err = f.WaitForScanStatus(f.OperatorNamespace, scanName, compv1alpha1.PhaseRunning)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pods, err := f.GetPodsForScan(scanName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pods) < 1 {
+		t.Fatal("No pods gotten from query for the scan")
+	}
+	podToDelete := pods[rand.Intn(len(pods))]
+	// Delete pod ASAP
+	zeroSeconds := int64(0)
+	do := client.DeleteOptions{GracePeriodSeconds: &zeroSeconds}
+	err = f.Client.Delete(context.TODO(), &podToDelete, &do)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.WaitForScanStatus(f.OperatorNamespace, scanName, compv1alpha1.PhaseDone)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = f.AssertScanIsCompliant(scanName, f.OperatorNamespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSuiteWithContentThatDoesNotMatch(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+
+	pbName := framework.GetObjNameFromTest(t)
+	baselineImage := fmt.Sprintf("%s:%s", brokenContentImagePath, "broken_os_detection")
+	origPb, err := f.CreateProfileBundle(pbName, baselineImage, framework.RhcosContentFile)
+	if err != nil {
+		t.Fatalf("failed to create ProfileBundle: %s", err)
+	}
+	// This should get cleaned up at the end of the test
+	defer f.Client.Delete(context.TODO(), origPb)
+	if err = f.WaitForProfileBundleStatus(pbName, compv1alpha1.DataStreamValid); err != nil {
+		t.Fatalf("failed waiting for the ProfileBundle to become available: %s", err)
+	}
+
+	suiteName := "test-suite-with-non-matching-content"
+	testSuite := &compv1alpha1.ComplianceSuite{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      suiteName,
+			Namespace: f.OperatorNamespace,
+		},
+		Spec: compv1alpha1.ComplianceSuiteSpec{
+			ComplianceSuiteSettings: compv1alpha1.ComplianceSuiteSettings{
+				AutoApplyRemediations: false,
+			},
+			Scans: []compv1alpha1.ComplianceScanSpecWrapper{
+				{
+					Name: fmt.Sprintf("%s-workers-scan", suiteName),
+					ComplianceScanSpec: compv1alpha1.ComplianceScanSpec{
+						ContentImage: baselineImage,
+						Profile:      "xccdf_org.ssgproject.content_profile_moderate",
+						Content:      "ssg-rhcos4-ds.xml",
+						ComplianceScanSettings: compv1alpha1.ComplianceScanSettings{
+							Debug:             true,
+							ShowNotApplicable: true,
+						},
+						NodeSelector: map[string]string{
+							"node-role.kubernetes.io/worker": "",
+						},
+					},
+				},
+			},
+		},
+	}
+	// use Context's create helper to create the object and add a cleanup function for the new object
+	err = f.Client.Create(context.TODO(), testSuite, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), testSuite)
+
+	err = f.WaitForSuiteScansStatus(f.OperatorNamespace, suiteName, compv1alpha1.PhaseDone, compv1alpha1.ResultNotApplicable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.SuiteErrorMessageMatchesRegex(f.OperatorNamespace, suiteName, "The suite result is not applicable.*")
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestScanCleansUpComplianceCheckResults(t *testing.T) {
+	f := framework.Global
+	t.Parallel()
+
+	tpName := framework.GetObjNameFromTest(t)
+	bindingName := tpName + "-binding"
+
+	// create a tailored profile
+	tp := &compv1alpha1.TailoredProfile{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      tpName,
+			Namespace: f.OperatorNamespace,
+		},
+		Spec: compv1alpha1.TailoredProfileSpec{
+			Title:       tpName,
+			Description: tpName,
+			Extends:     "ocp4-cis",
+		},
+	}
+
+	err := f.Client.Create(context.TODO(), tp, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), tp)
+
+	// run a scan
+	ssb := compv1alpha1.ScanSettingBinding{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      bindingName,
+			Namespace: f.OperatorNamespace,
+		},
+		Profiles: []compv1alpha1.NamedObjectReference{
+			{
+				Name:     tpName,
+				Kind:     "TailoredProfile",
+				APIGroup: "compliance.openshift.io/v1alpha1",
+			},
+		},
+		SettingsRef: &compv1alpha1.NamedObjectReference{
+			Name:     "default",
+			Kind:     "ScanSetting",
+			APIGroup: "compliance.openshift.io/v1alpha1",
+		},
+	}
+	err = f.Client.Create(context.TODO(), &ssb, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), &ssb)
+
+	if err := f.WaitForSuiteScansStatus(f.OperatorNamespace, bindingName, compv1alpha1.PhaseDone, compv1alpha1.ResultNonCompliant); err != nil {
+		t.Fatal(err)
+	}
+
+	// verify a compliance check result exists
+	checkName := tpName + "-audit-profile-set"
+	checkResult := compv1alpha1.ComplianceCheckResult{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      checkName,
+			Namespace: f.OperatorNamespace,
+		},
+		ID:       "xccdf_org.ssgproject.content_rule_audit_profile_set",
+		Status:   compv1alpha1.CheckResultFail,
+		Severity: compv1alpha1.CheckResultSeverityMedium,
+	}
+	err = f.AssertHasCheck(bindingName, tpName, checkResult)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.AssertRemediationExists(checkName, f.OperatorNamespace); err != nil {
+		t.Fatal(err)
+	}
+
+	// update tailored profile to exclude the rule before we kick off another run
+	tpGet := &compv1alpha1.TailoredProfile{}
+	err = f.Client.Get(context.TODO(), types.NamespacedName{Name: tpName, Namespace: f.OperatorNamespace}, tpGet)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tpUpdate := tpGet.DeepCopy()
+	ruleName := "ocp4-audit-profile-set"
+	tpUpdate.Spec.DisableRules = []compv1alpha1.RuleReferenceSpec{
+		{
+			Name:      ruleName,
+			Rationale: "testing to ensure scan results are cleaned up",
+		},
+	}
+
+	err = f.Client.Update(context.TODO(), tpUpdate)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// rerun the scan
+	err = f.ReRunScan(tpName, f.OperatorNamespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.WaitForSuiteScansStatus(f.OperatorNamespace, bindingName, compv1alpha1.PhaseDone, compv1alpha1.ResultNonCompliant); err != nil {
+		t.Fatal(err)
+	}
+
+	// verify the compliance check result doesn't exist, which will also
+	// mean the compliance remediation should also be gone
+	if err = f.AssertScanDoesNotContainCheck(tpName, checkName, f.OperatorNamespace); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.AssertRemediationDoesNotExists(checkName, f.OperatorNamespace); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestScanWithoutBundlePassesDeprecationCheck(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+
+	scanName := framework.GetObjNameFromTest(t)
+	testScan := &compv1alpha1.ComplianceScan{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      scanName,
+			Namespace: f.OperatorNamespace,
+		},
+		Spec: compv1alpha1.ComplianceScanSpec{
+			Profile: "xccdf_org.ssgproject.content_profile_moderate",
+			// Make the ProfileBundle lookup fail because the
+			// Content and ContentImage mismatch. This means the
+			// operator can't check if the profile is deprecated
+			// because it can't reliably know which bundle it came
+			// from and hasn't parsed that specific datastream. In
+			// cases like this, the profile deprecation logic
+			// shouldn't prevent the scan. Advanced users might use
+			// this technique to point to their own custom content,
+			// which is rare but possible.
+			Content:      framework.OcpContentFile,
+			ContentImage: contentImagePath,
+			ComplianceScanSettings: compv1alpha1.ComplianceScanSettings{
+				Debug: true,
+			},
+		},
+	}
+
+	// Create the scan directly since we want to set these attributes
+	// directly, and not assume the existing ProfileBundles.
+	err := f.Client.Create(context.TODO(), testScan, nil)
+	if err != nil {
+		t.Fatalf("failed to create scan %s: %s", scanName, err)
+	}
+	defer f.Client.Delete(context.TODO(), testScan)
+
+	// Wait for the scan to reach Done phase
+	err = f.WaitForScanStatus(f.OperatorNamespace, scanName, compv1alpha1.PhaseDone)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Get the final scan state
+	if err = f.Client.Get(context.TODO(), types.NamespacedName{Name: scanName, Namespace: f.OperatorNamespace}, testScan); err != nil {
+		t.Fatal(err)
+	}
+
+	// The scan should NOT fail on profile deprecation check when ProfileBundle matching fails
+	if testScan.Status.ErrorMessage == "Could not check whether the Profile used by ComplianceScan is deprecated" {
+		t.Fatal(errors.New("scan should not fail on profile deprecation check when ProfileBundle matching fails"))
+	}
+
+	t.Logf("Scan completed with result: %s", testScan.Status.Result)
+}
+
+func TestSuiteScan(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+	suiteName := "test-suite-two-scans"
+	workerScanName := fmt.Sprintf("%s-workers-scan", suiteName)
+	selectWorkers := map[string]string{
+		"node-role.kubernetes.io/worker": "",
+	}
+
+	masterScanName := fmt.Sprintf("%s-masters-scan", suiteName)
+	selectMasters := map[string]string{
+		"node-role.kubernetes.io/master": "",
+	}
+
+	exampleComplianceSuite := &compv1alpha1.ComplianceSuite{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      suiteName,
+			Namespace: f.OperatorNamespace,
+		},
+		Spec: compv1alpha1.ComplianceSuiteSpec{
+			ComplianceSuiteSettings: compv1alpha1.ComplianceSuiteSettings{
+				AutoApplyRemediations: false,
+			},
+			Scans: []compv1alpha1.ComplianceScanSpecWrapper{
+				{
+					ComplianceScanSpec: compv1alpha1.ComplianceScanSpec{
+						ContentImage: contentImagePath,
+						Profile:      "xccdf_org.ssgproject.content_profile_moderate",
+						Content:      framework.RhcosContentFile,
+						NodeSelector: selectWorkers,
+						ComplianceScanSettings: compv1alpha1.ComplianceScanSettings{
+							Debug: true,
+						},
+					},
+					Name: workerScanName,
+				},
+				{
+					ComplianceScanSpec: compv1alpha1.ComplianceScanSpec{
+						ContentImage: contentImagePath,
+						Profile:      "xccdf_org.ssgproject.content_profile_moderate",
+						Content:      framework.RhcosContentFile,
+						NodeSelector: selectMasters,
+						ComplianceScanSettings: compv1alpha1.ComplianceScanSettings{
+							Debug: true,
+						},
+					},
+					Name: masterScanName,
+				},
+			},
+		},
+	}
+
+	err := f.Client.Create(context.TODO(), exampleComplianceSuite, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), exampleComplianceSuite)
+
+	// Ensure that all the scans in the suite have finished and are marked as Done
+	err = f.WaitForSuiteScansStatus(f.OperatorNamespace, suiteName, compv1alpha1.PhaseDone, compv1alpha1.ResultNonCompliant)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// At this point, both scans should be non-compliant given our current content
+	err = f.AssertScanIsNonCompliant(workerScanName, f.OperatorNamespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.AssertScanIsNonCompliant(masterScanName, f.OperatorNamespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Each scan should produce two remediations
+	workerRemediations := []string{
+		fmt.Sprintf("%s-no-empty-passwords", workerScanName),
+		fmt.Sprintf("%s-no-direct-root-logins", workerScanName),
+	}
+	err = f.AssertHasRemediations(suiteName, workerScanName, "worker", workerRemediations)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	masterRemediations := []string{
+		fmt.Sprintf("%s-no-empty-passwords", masterScanName),
+		fmt.Sprintf("%s-no-direct-root-logins", masterScanName),
+	}
+	err = f.AssertHasRemediations(suiteName, masterScanName, "master", masterRemediations)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	checkWifiInBios := compv1alpha1.ComplianceCheckResult{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      fmt.Sprintf("%s-wireless-disable-in-bios", workerScanName),
+			Namespace: f.OperatorNamespace,
+		},
+		ID:       "xccdf_org.ssgproject.content_rule_wireless_disable_in_bios",
+		Status:   compv1alpha1.CheckResultManual,
+		Severity: compv1alpha1.CheckResultSeverityUnknown, // yes, it's really uknown in the DS
+	}
+
+	err = f.AssertHasCheck(suiteName, workerScanName, checkWifiInBios)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.AssertCheckRemediation(checkWifiInBios.Name, checkWifiInBios.Namespace, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if runtime.GOARCH == "amd64" {
+		// the purpose of this check is to make sure that also INFO-level checks produce remediations
+		// as of now, the only one we have is the vsyscall check that is x86-specific.
+		checkVsyscall := compv1alpha1.ComplianceCheckResult{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      fmt.Sprintf("%s-coreos-vsyscall-kernel-argument", workerScanName),
+				Namespace: f.OperatorNamespace,
+				Labels: map[string]string{
+					compv1alpha1.ComplianceCheckResultHasRemediation: "",
+				},
+			},
+			ID:       "xccdf_org.ssgproject.content_rule_coreos_vsyscall_kernel_argument",
+			Status:   compv1alpha1.CheckResultFail,
+			Severity: compv1alpha1.CheckResultSeverityMedium,
+		}
+
+		err = f.AssertHasCheck(suiteName, workerScanName, checkVsyscall)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// even INFO checks generate remediations, make sure the check was labeled appropriately
+		// even INFO checks generate remediations, make sure the check was labeled appropriately
+		f.AssertCheckRemediation(checkVsyscall.Name, checkVsyscall.Namespace, true)
+	}
+
+	// ensure scan has total check counts annotation
+	err = f.AssertScanHasTotalCheckCounts(f.OperatorNamespace, workerScanName)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = f.AssertScanHasTotalCheckCounts(f.OperatorNamespace, masterScanName)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+}
+
+func TestScanHasProfileGUID(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+	f.HoldScanLocks(t, "ocp4-cis", "ocp4-moderate", "ocp4-moderate-node", "rhcos4-moderate")
+	bindingName := framework.GetObjNameFromTest(t)
+	tpName := "test-scan-have-profile-guid-tp"
+	// This is the profileGUID for the redhat_openshift_container_platform_4.1 product and xccdf_org.ssgproject.content_profile_moderate profile
+	const profileGUIDOCPModerate = "d625badc-92a1-5438-afd7-19526c26b03c"
+	const profileGUIDOCPModerateNode = "ef297cbd-f5a0-5c0c-baab-edeebb761e27"
+	const profileGUIDTP = "04a11c78-7c77-545e-8341-f1b7b743bcb8"
+	const profileGUIDRHCOSModerate = "eceb9af0-17d4-5c59-9b17-07cfd22a3ba1"
+	const profileGUIDOCPCIS = "a230315d-3e4a-5b58-b00f-f96f1553e036"
+
+	err := f.AssertProfileGUIDMatches("ocp4-moderate", f.OperatorNamespace, profileGUIDOCPModerate)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = f.AssertProfileGUIDMatches("ocp4-moderate-node", f.OperatorNamespace, profileGUIDOCPModerateNode)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = f.AssertProfileGUIDMatches("rhcos4-moderate", f.OperatorNamespace, profileGUIDRHCOSModerate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.AssertProfileGUIDMatches("ocp4-cis", f.OperatorNamespace, profileGUIDOCPCIS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// check the GUID is present for all the profiles
+	err = f.AssertAllProfilesHaveGUID(f.OperatorNamespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tp := &compv1alpha1.TailoredProfile{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      tpName,
+			Namespace: f.OperatorNamespace,
+		},
+		Spec: compv1alpha1.TailoredProfileSpec{
+			Title:       "TestScanHaveProfileGUID",
+			Description: "TestScanHaveProfileGUID",
+			Extends:     "ocp4-moderate",
+		},
+	}
+
+	createTPErr := f.Client.Create(context.TODO(), tp, nil)
+	if createTPErr != nil {
+		t.Fatal(createTPErr)
+	}
+	defer f.Client.Delete(context.TODO(), tp)
+	scanSettingBinding := compv1alpha1.ScanSettingBinding{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      bindingName,
+			Namespace: f.OperatorNamespace,
+		},
+		Profiles: []compv1alpha1.NamedObjectReference{
+			{
+				Name:     "ocp4-cis",
+				Kind:     "Profile",
+				APIGroup: "compliance.openshift.io/v1alpha1",
+			},
+			{
+				Name:     tpName,
+				Kind:     "TailoredProfile",
+				APIGroup: "compliance.openshift.io/v1alpha1",
+			},
+			{
+				Name:     "ocp4-moderate",
+				Kind:     "Profile",
+				APIGroup: "compliance.openshift.io/v1alpha1",
+			},
+			{
+				Name:     "ocp4-moderate-node",
+				Kind:     "Profile",
+				APIGroup: "compliance.openshift.io/v1alpha1",
+			},
+			{
+				Name:     "rhcos4-moderate",
+				Kind:     "Profile",
+				APIGroup: "compliance.openshift.io/v1alpha1",
+			},
+		},
+		SettingsRef: &compv1alpha1.NamedObjectReference{
+			Name:     "default",
+			Kind:     "ScanSetting",
+			APIGroup: "compliance.openshift.io/v1alpha1",
+		},
+	}
+	// use Context's create helper to create the object and add a cleanup function for the new object
+	err = f.Client.Create(context.TODO(), &scanSettingBinding, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Cleanup: Delete ScanSettingBinding first, then wait for ComplianceSuite to be cascade-deleted
+	// This ensures proper cleanup before the next test runs
+	defer func() {
+		// Delete the binding first - this will cascade delete the ComplianceSuite
+		if err := f.Client.Delete(context.TODO(), &scanSettingBinding); err != nil {
+			t.Logf("Failed to delete ScanSettingBinding: %v", err)
+			return
+		}
+		// Now wait for the suite to be deleted (it's owned by the binding)
+		if err := f.WaitForComplianceSuiteDeletion(bindingName, f.OperatorNamespace); err != nil {
+			t.Logf("ComplianceSuite cleanup warning: %v", err)
+		}
+	}()
+	if err := f.WaitForSuiteScansStatus(f.OperatorNamespace, bindingName, compv1alpha1.PhaseDone, compv1alpha1.ResultNonCompliant); err != nil {
+		t.Fatal(err)
+	}
+
+	// check if the profileGUID is correct in the scan's label
+	err = f.AssertScanGUIDMatches("ocp4-moderate", f.OperatorNamespace, profileGUIDOCPModerate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.AssertScanGUIDMatches("ocp4-moderate-node-master", f.OperatorNamespace, profileGUIDOCPModerateNode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.AssertScanGUIDMatches("ocp4-moderate-node-worker", f.OperatorNamespace, profileGUIDOCPModerateNode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.AssertScanGUIDMatches("rhcos4-moderate-worker", f.OperatorNamespace, profileGUIDRHCOSModerate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.AssertScanGUIDMatches("rhcos4-moderate-master", f.OperatorNamespace, profileGUIDRHCOSModerate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.AssertScanGUIDMatches("ocp4-cis", f.OperatorNamespace, profileGUIDOCPCIS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// check if the profileGUID is correct in the tailored profile's label
+	err = f.AssertScanGUIDMatches(tpName, f.OperatorNamespace, profileGUIDTP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Check if the profileGUID is correct in the ccr's label
+	err = f.AssertResultsGUIDMatches("ocp4-moderate", f.OperatorNamespace, profileGUIDOCPModerate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.AssertResultsGUIDMatches("ocp4-moderate-node-worker", f.OperatorNamespace, profileGUIDOCPModerateNode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.AssertResultsGUIDMatches("ocp4-moderate-node-master", f.OperatorNamespace, profileGUIDOCPModerateNode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.AssertResultsGUIDMatches("rhcos4-moderate-worker", f.OperatorNamespace, profileGUIDRHCOSModerate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.AssertResultsGUIDMatches("rhcos4-moderate-master", f.OperatorNamespace, profileGUIDRHCOSModerate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.AssertResultsGUIDMatches("ocp4-cis", f.OperatorNamespace, profileGUIDOCPCIS)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestInconsistentResult is not parallel: the file it creates on one worker
+// makes every other scan of the workers inconsistent too.
+func TestInconsistentResult(t *testing.T) {
+	f := framework.Global
+	suiteName := framework.GetObjNameFromTest(t)
+	workerScanName := fmt.Sprintf("%s-workers-scan", suiteName)
+	selectWorkers := map[string]string{
+		"node-role.kubernetes.io/worker": "",
+	}
+
+	workersComplianceSuite := &compv1alpha1.ComplianceSuite{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      suiteName,
+			Namespace: f.OperatorNamespace,
+		},
+		Spec: compv1alpha1.ComplianceSuiteSpec{
+			ComplianceSuiteSettings: compv1alpha1.ComplianceSuiteSettings{
+				AutoApplyRemediations: false,
+			},
+			Scans: []compv1alpha1.ComplianceScanSpecWrapper{
+				{
+					ComplianceScanSpec: compv1alpha1.ComplianceScanSpec{
+						ContentImage: contentImagePath,
+						Profile:      "xccdf_org.ssgproject.content_profile_moderate",
+						Rule:         "xccdf_org.ssgproject.content_rule_no_direct_root_logins",
+						Content:      framework.RhcosContentFile,
+						NodeSelector: selectWorkers,
+						ComplianceScanSettings: compv1alpha1.ComplianceScanSettings{
+							Debug: true,
+						},
+					},
+					Name: workerScanName,
+				},
+			},
+		},
+	}
+
+	workerNodes, err := f.GetNodesWithSelector(selectWorkers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The pod creates /etc/securetty on one worker and removes it again when
+	// it is deleted. Delete it however this test ends, and wait until it is
+	// gone: while the file is there, every other scan of the workers comes
+	// back inconsistent too.
+	const securettyPod = "create-etc-securetty"
+	defer func() {
+		if err := f.DeletePodAndWait(f.OperatorNamespace, securettyPod); err != nil {
+			t.Errorf("/etc/securetty may still be on a worker: %s", err)
+		}
+	}()
+	if _, err := f.CreateAndRemoveEtcSecurettyOnNode(f.OperatorNamespace, securettyPod, workerNodes[0].Labels["kubernetes.io/hostname"]); err != nil {
+		t.Fatal(err)
+	}
+
+	err = f.Client.Create(context.TODO(), workersComplianceSuite, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), workersComplianceSuite)
+
+	// Ensure that all the scans in the suite have finished and are marked as Done
+	err = f.WaitForSuiteScansStatus(f.OperatorNamespace, suiteName, compv1alpha1.PhaseDone, compv1alpha1.ResultInconsistent)
+	if err != nil {
+		t.Fatalf("got an unexpected status: %s", err)
+	}
+
+	// The check for the no-direct-root-logins rule should be inconsistent
+	var rootLoginCheck compv1alpha1.ComplianceCheckResult
+	rootLoginCheckName := fmt.Sprintf("%s-no-direct-root-logins", workerScanName)
+
+	err = f.Client.Get(context.TODO(), types.NamespacedName{Name: rootLoginCheckName, Namespace: f.OperatorNamespace}, &rootLoginCheck)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if rootLoginCheck.Status != compv1alpha1.CheckResultInconsistent {
+		t.Fatalf("expected the %s result to be inconsistent, the check result was %s", rootLoginCheckName, rootLoginCheck.Status)
+	}
+
+	var expectedInconsistentSource string
+
+	if len(workerNodes) >= 3 {
+		// The annotations should list the node that had a different result
+		expectedInconsistentSource = workerNodes[0].Name + ":" + string(compv1alpha1.CheckResultPass)
+		inconsistentSources := rootLoginCheck.Annotations[compv1alpha1.ComplianceCheckResultInconsistentSourceAnnotation]
+		if inconsistentSources != expectedInconsistentSource {
+			t.Fatalf("expected that node %s would report %s, instead it reports %s", workerNodes[0].Name, expectedInconsistentSource, inconsistentSources)
+		}
+
+		// Since all the other nodes consistently fail, there should also be a common result
+		mostCommonState := rootLoginCheck.Annotations[compv1alpha1.ComplianceCheckResultMostCommonAnnotation]
+		if mostCommonState != string(compv1alpha1.CheckResultFail) {
+			t.Fatalf("expected that there would be a common FAIL state, instead got %s", mostCommonState)
+		}
+	} else if len(workerNodes) == 2 {
+		// example: ip-10-0-184-135.us-west-1.compute.internal:PASS,ip-10-0-226-48.us-west-1.compute.internal:FAIL
+		var expectedInconsistentSource [2]string
+		expectedInconsistentSource[0] = workerNodes[0].Name + ":" + string(compv1alpha1.CheckResultPass) + "," + workerNodes[1].Name + ":" + string(compv1alpha1.CheckResultFail)
+		expectedInconsistentSource[1] = workerNodes[1].Name + ":" + string(compv1alpha1.CheckResultFail) + "," + workerNodes[0].Name + ":" + string(compv1alpha1.CheckResultPass)
+
+		inconsistentSources := rootLoginCheck.Annotations[compv1alpha1.ComplianceCheckResultInconsistentSourceAnnotation]
+		if inconsistentSources != expectedInconsistentSource[0] && inconsistentSources != expectedInconsistentSource[1] {
+			t.Fatalf(
+				"expected that node %s would report %s or %s, instead it reports %s",
+				workerNodes[0].Name,
+				expectedInconsistentSource[0], expectedInconsistentSource[1],
+				inconsistentSources)
+		}
+
+		// If there are only two worker nodes, we won't be able to find the common status, so both
+		// nodes would be listed as inconsistent -- we can't figure out which of the two results is
+		// consistent and which is not. Therefore this branch skips the check for
+		// compv1alpha1.ComplianceCheckResultMostCommonAnnotation
+	} else {
+		t.Skip("test requires more than one node to generate inconsistent results, skipping")
+	}
+
+	// Since all states were either pass or fail, we still create the remediation
+	workerRemediations := []string{
+		fmt.Sprintf("%s-no-direct-root-logins", workerScanName),
+	}
+	err = f.AssertHasRemediations(suiteName, workerScanName, "worker", workerRemediations)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+}
+
+func TestPlatformAndNodeSuiteScan(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+	// Changes the cluster OAuth config, as does TestTokenRulesPassOauthClientsConfigurable.
+	f.HoldScanLocks(t, "cluster-oauth")
+	suiteName := "test-suite-two-scans-with-platform"
+
+	workerScanName := fmt.Sprintf("%s-workers-scan", suiteName)
+	selectWorkers := map[string]string{
+		"node-role.kubernetes.io/worker": "",
+	}
+
+	platformScanName := fmt.Sprintf("%s-platform-scan", suiteName)
+
+	exampleComplianceSuite := &compv1alpha1.ComplianceSuite{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      suiteName,
+			Namespace: f.OperatorNamespace,
+		},
+		Spec: compv1alpha1.ComplianceSuiteSpec{
+			ComplianceSuiteSettings: compv1alpha1.ComplianceSuiteSettings{
+				AutoApplyRemediations: false,
+			},
+			Scans: []compv1alpha1.ComplianceScanSpecWrapper{
+				{
+					ComplianceScanSpec: compv1alpha1.ComplianceScanSpec{
+						ContentImage: contentImagePath,
+						Profile:      "xccdf_org.ssgproject.content_profile_moderate",
+						Content:      framework.RhcosContentFile,
+						NodeSelector: selectWorkers,
+						ComplianceScanSettings: compv1alpha1.ComplianceScanSettings{
+							Debug: true,
+						},
+					},
+					Name: workerScanName,
+				},
+				{
+					ComplianceScanSpec: compv1alpha1.ComplianceScanSpec{
+						ScanType:     compv1alpha1.ScanTypePlatform,
+						ContentImage: contentImagePath,
+						Profile:      "xccdf_org.ssgproject.content_profile_moderate",
+						Rule:         "xccdf_org.ssgproject.content_rule_ocp_idp_no_htpasswd",
+						Content:      framework.OcpContentFile,
+						ComplianceScanSettings: compv1alpha1.ComplianceScanSettings{
+							Debug: true,
+						},
+					},
+					Name: platformScanName,
+				},
+			},
+		},
+	}
+
+	err := f.Client.Create(context.TODO(), exampleComplianceSuite, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), exampleComplianceSuite)
+
+	// Ensure that all the scans in the suite have finished and are marked as Done
+	err = f.WaitForSuiteScansStatus(f.OperatorNamespace, suiteName, compv1alpha1.PhaseDone, compv1alpha1.ResultNonCompliant)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// At this point, both scans should be non-compliant given our current content
+	err = f.AssertScanIsNonCompliant(workerScanName, f.OperatorNamespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The profile should find one check for an htpasswd IDP, so we should be compliant.
+	err = f.AssertScanIsCompliant(platformScanName, f.OperatorNamespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Each scan should produce two remediations
+	workerRemediations := []string{
+		fmt.Sprintf("%s-no-empty-passwords", workerScanName),
+		fmt.Sprintf("%s-no-direct-root-logins", workerScanName),
+	}
+	err = f.AssertHasRemediations(suiteName, workerScanName, "worker", workerRemediations)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// TODO: Add check for future API remediation
+	//platformRemediations := []string{
+	//	fmt.Sprintf("%s-no-empty-passwords", platformScanName),
+	//	fmt.Sprintf("%s-no-direct-root-logins", platformScanName),
+	//}
+	//err = assertHasRemediations(t, f, suiteName, platformScanName, "master", platformRemediations)
+	//if err != nil {
+	//	return err
+	//}
+
+	// Test a fail result from the platform scan. This fails the HTPasswd IDP check.
+	if _, err := f.KubeClient.CoreV1().Secrets("openshift-config").Create(context.TODO(), &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "htpass",
+			Namespace: "openshift-config",
+		},
+		Type: corev1.SecretTypeOpaque,
+		Data: map[string][]byte{
+			"htpasswd": []byte("bob:$2y$05$OyjQO7M2so4hRJW0aS9yie9KJ0wXv80XFWyEsApUZFURqE37aVR/a"),
+		},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() {
+		err := f.KubeClient.CoreV1().Secrets("openshift-config").Delete(context.TODO(), "htpass", metav1.DeleteOptions{})
+		if err != nil {
+			log.Printf("could not clean up openshift-config/htpass test secret: %v\n", err)
+		}
+	}()
+
+	fetchedOauth := &configv1.OAuth{}
+	err = f.Client.Get(context.TODO(), types.NamespacedName{Name: "cluster"}, fetchedOauth)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	oauthUpdate := fetchedOauth.DeepCopy()
+	oauthUpdate.Spec = configv1.OAuthSpec{
+		IdentityProviders: []configv1.IdentityProvider{
+			{
+				Name:          "my_htpasswd_provider",
+				MappingMethod: "claim",
+				IdentityProviderConfig: configv1.IdentityProviderConfig{
+					Type: "HTPasswd",
+					HTPasswd: &configv1.HTPasswdIdentityProvider{
+						FileData: configv1.SecretNameReference{
+							Name: "htpass",
+						},
+					},
+				},
+			},
+		},
+	}
+
+	err = f.Client.Update(context.TODO(), oauthUpdate)
+	if err != nil {
+		t.Fatalf("failed to update IdP: %s", err)
+	}
+
+	defer func() {
+		// Put back the spec the cluster had before this test changed it.
+		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			oauth := &configv1.OAuth{}
+			if err := f.Client.Get(context.TODO(), types.NamespacedName{Name: "cluster"}, oauth); err != nil {
+				return err
+			}
+			oauth.Spec = *fetchedOauth.Spec.DeepCopy()
+			return f.Client.Update(context.TODO(), oauth)
+		})
+		if err != nil {
+			t.Errorf("failed to restore the cluster OAuth spec: %s", err)
+		}
+	}()
+
+	suiteName = "test-suite-two-scans-with-platform-2"
+	platformScanName = fmt.Sprintf("%s-platform-scan-2", suiteName)
+	exampleComplianceSuite = &compv1alpha1.ComplianceSuite{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      suiteName,
+			Namespace: f.OperatorNamespace,
+		},
+		Spec: compv1alpha1.ComplianceSuiteSpec{
+			ComplianceSuiteSettings: compv1alpha1.ComplianceSuiteSettings{
+				AutoApplyRemediations: false,
+			},
+			Scans: []compv1alpha1.ComplianceScanSpecWrapper{
+				{
+					ComplianceScanSpec: compv1alpha1.ComplianceScanSpec{
+						ScanType:     compv1alpha1.ScanTypePlatform,
+						ContentImage: contentImagePath,
+						Profile:      "xccdf_org.ssgproject.content_profile_moderate",
+						Rule:         "xccdf_org.ssgproject.content_rule_ocp_idp_no_htpasswd",
+						Content:      framework.OcpContentFile,
+						ComplianceScanSettings: compv1alpha1.ComplianceScanSettings{
+							Debug: true,
+						},
+					},
+					Name: platformScanName,
+				},
+			},
+		},
+	}
+
+	err = f.Client.Create(context.TODO(), exampleComplianceSuite, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), exampleComplianceSuite)
+
+	// Ensure that all the scans in the suite have finished and are marked as Done
+	err = f.WaitForSuiteScansStatus(f.OperatorNamespace, suiteName, compv1alpha1.PhaseDone, compv1alpha1.ResultNonCompliant)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = f.AssertScanIsNonCompliant(platformScanName, f.OperatorNamespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRemoveProfileScan(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+	f.HoldScanLocks(t, "ocp4-cis", "ocp4-moderate", "ocp4-cis-node")
+	// Bind the new ScanSetting to a Profile
+	bindingName := framework.GetObjNameFromTest(t) + "-binding"
+	scanSettingBinding := compv1alpha1.ScanSettingBinding{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      bindingName,
+			Namespace: f.OperatorNamespace,
+		},
+		Profiles: []compv1alpha1.NamedObjectReference{
+			{
+				Name:     "ocp4-cis",
+				Kind:     "Profile",
+				APIGroup: "compliance.openshift.io/v1alpha1",
+			},
+			{
+				Name:     "ocp4-moderate",
+				Kind:     "Profile",
+				APIGroup: "compliance.openshift.io/v1alpha1",
+			},
+			{
+				Name:     "ocp4-cis-node",
+				Kind:     "Profile",
+				APIGroup: "compliance.openshift.io/v1alpha1",
+			},
+		},
+		SettingsRef: &compv1alpha1.NamedObjectReference{
+			Name:     "default",
+			Kind:     "ScanSetting",
+			APIGroup: "compliance.openshift.io/v1alpha1",
+		},
+	}
+	if err := f.Client.Create(context.TODO(), &scanSettingBinding, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), &scanSettingBinding)
+
+	if err := f.WaitForSuiteScansStatus(f.OperatorNamespace, bindingName, compv1alpha1.PhaseDone, compv1alpha1.ResultNonCompliant); err != nil {
+		t.Fatal(err)
+	}
+
+	// AssertScanExists check if the scan exists for both profiles
+	if err := f.AssertScanExists("ocp4-cis", f.OperatorNamespace); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.AssertScanExists("ocp4-moderate", f.OperatorNamespace); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.AssertScanExists("ocp4-cis-node-master", f.OperatorNamespace); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.AssertScanExists("ocp4-cis-node-worker", f.OperatorNamespace); err != nil {
+		t.Fatal(err)
+	}
+
+	scanName := "ocp4-moderate"
+	checkResult := compv1alpha1.ComplianceCheckResult{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      fmt.Sprintf("%s-audit-profile-set", scanName),
+			Namespace: f.OperatorNamespace,
+		},
+		ID:       "xccdf_org.ssgproject.content_rule_audit_profile_set",
+		Severity: compv1alpha1.CheckResultSeverityMedium,
+	}
+	// The rule passes only when the cluster's audit profile is
+	// WriteRequestBodies or stricter, which is not this test's business:
+	// expect the status the scan gave the result, whatever it is.
+	got := &compv1alpha1.ComplianceCheckResult{}
+	if err := f.Client.Get(context.TODO(), types.NamespacedName{Name: checkResult.Name, Namespace: checkResult.Namespace}, got); err != nil {
+		t.Fatal(err)
+	}
+	checkResult.Status = got.Status
+	if err := f.AssertHasCheck(bindingName, scanName, checkResult); err != nil {
+		t.Fatal(err)
+	}
+
+	// Remove the `ocp4-moderate` and `ocp4-cis-node` profile from the `ScanSettingBinding`
+	scanSettingBindingUpdate := &compv1alpha1.ScanSettingBinding{}
+	if err := f.Client.Get(context.TODO(), types.NamespacedName{Namespace: f.OperatorNamespace, Name: bindingName}, scanSettingBindingUpdate); err != nil {
+		t.Fatalf("failed to get ScanSettingBinding %s", bindingName)
+	}
+
+	scanSettingBindingUpdate.Profiles = []compv1alpha1.NamedObjectReference{
+		{
+			Name:     "ocp4-cis",
+			Kind:     "Profile",
+			APIGroup: "compliance.openshift.io/v1alpha1",
+		},
+	}
+	if err := f.Client.Update(context.TODO(), scanSettingBindingUpdate); err != nil {
+		t.Fatal(err)
+	}
+	var lastErr error
+	timeouterr := wait.Poll(framework.RetryInterval, framework.Timeout, func() (bool, error) {
+		if lastErr := f.AssertScanDoesNotExist("ocp4-moderate", f.OperatorNamespace); lastErr != nil {
+			log.Printf("Retrying: %s\n", lastErr)
+			return false, nil
+		}
+		if lastErr := f.AssertScanDoesNotExist("ocp4-cis-node-master", f.OperatorNamespace); lastErr != nil {
+			log.Printf("Retrying: %s\n", lastErr)
+			return false, nil
+		}
+		if lastErr := f.AssertScanDoesNotExist("ocp4-cis-node-worker", f.OperatorNamespace); lastErr != nil {
+			log.Printf("Retrying: %s\n", lastErr)
+			return false, nil
+		}
+		if lastErr := f.AssertScanDoesNotContainCheck(scanName, checkResult.Name, f.OperatorNamespace); lastErr != nil {
+			log.Printf("Retrying: %s\n", lastErr)
+			// print more info about the found check
+			ccr := &compv1alpha1.ComplianceCheckResult{}
+			if err := f.Client.Get(context.TODO(), types.NamespacedName{Namespace: f.OperatorNamespace, Name: checkResult.Name}, ccr); err != nil {
+				log.Printf("failed to get check %s: %s\n", checkResult.Name, err)
+			} else {
+				log.Printf("Object: %v\n", ccr)
+			}
+			return false, nil
+		}
+		log.Print("Scan ocp4-moderate, ocp4-cis-node-master and ocp4-cis-node-worker do not exist anymore\n")
+		log.Printf("Check %s doesn't exist anymore\n", checkResult.Name)
+		return true, nil
+	})
+
+	if lastErr != nil {
+		t.Fatalf("failed to remove profile from ScanSettingBinding: %s", lastErr)
+	}
+
+	if timeouterr != nil {
+		t.Fatalf("timed out waiting for scan and check to be removed: %s", timeouterr)
+	}
+}
+
+func TestResultServerNodeSelectorMaster(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+	name := framework.GetObjNameFromTest(t)
+
+	// The result servers must follow the ScanSetting's master nodeSelector.
+	ss := f.CopyDefaultScanSetting(t, name+"-master-ss", func(ss *compv1alpha1.ScanSetting) {
+		ss.RawResultStorage.NodeSelector = map[string]string{"node-role.kubernetes.io/master": ""}
+		ss.RawResultStorage.Tolerations = []corev1.Toleration{
+			{Key: "node-role.kubernetes.io/master", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule},
+		}
+	})
+	// The node selection doesn't depend on the profile: a TailoredProfile of
+	// the small rhcos4-e8 profile gives this test its own, quick scans.
+	tp := f.ExtendingTailoredProfile(t, name+"-e8", "rhcos4-e8")
+
+	b := name + "-master-ns"
+	ssb := compv1alpha1.ScanSettingBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: b, Namespace: f.OperatorNamespace},
+		Profiles: []compv1alpha1.NamedObjectReference{
+			{
+				Name:     tp.Name,
+				Kind:     "TailoredProfile",
+				APIGroup: "compliance.openshift.io/v1alpha1",
+			},
+		},
+		SettingsRef: &compv1alpha1.NamedObjectReference{
+			Name:     ss.Name,
+			Kind:     "ScanSetting",
+			APIGroup: "compliance.openshift.io/v1alpha1",
+		},
+	}
+	if err := f.Client.Create(context.TODO(), &ssb, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := f.DeleteScanSettingBindingAndWaitForCleanup(&ssb); err != nil {
+			t.Logf("cleanup ScanSettingBinding %s: %v", b, err)
+		}
+	}()
+
+	if _, err := f.WaitForResultServerPodsWithNodeSelector(map[string]string{"node-role.kubernetes.io/master": ""}, tp.Name+"-master", tp.Name+"-worker"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.WaitForSuiteScansStatusAnyResult(f.OperatorNamespace, b, compv1alpha1.PhaseDone, compv1alpha1.ResultNonCompliant, compv1alpha1.ResultCompliant); err != nil {
+		t.Fatalf("ComplianceSuite %s did not complete: %v", b, err)
+	}
+}
+
+func TestResultServerNodeSelectorWorker(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+	name := framework.GetObjNameFromTest(t)
+
+	// The result servers must follow the ScanSetting's worker nodeSelector.
+	ss := f.CopyDefaultScanSetting(t, name+"-worker-ss", func(ss *compv1alpha1.ScanSetting) {
+		ss.RawResultStorage.NodeSelector = map[string]string{"node-role.kubernetes.io/worker": ""}
+	})
+	// The node selection doesn't depend on the profile: a TailoredProfile of
+	// the small rhcos4-e8 profile gives this test its own, quick scans.
+	tp := f.ExtendingTailoredProfile(t, name+"-e8", "rhcos4-e8")
+
+	b := name + "-worker-ns"
+	ssb := compv1alpha1.ScanSettingBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: b, Namespace: f.OperatorNamespace},
+		Profiles: []compv1alpha1.NamedObjectReference{
+			{
+				Name:     tp.Name,
+				Kind:     "TailoredProfile",
+				APIGroup: "compliance.openshift.io/v1alpha1",
+			},
+		},
+		SettingsRef: &compv1alpha1.NamedObjectReference{
+			Name:     ss.Name,
+			Kind:     "ScanSetting",
+			APIGroup: "compliance.openshift.io/v1alpha1",
+		},
+	}
+	if err := f.Client.Create(context.TODO(), &ssb, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := f.DeleteScanSettingBindingAndWaitForCleanup(&ssb); err != nil {
+			t.Logf("cleanup ScanSettingBinding %s: %v", b, err)
+		}
+	}()
+
+	if _, err := f.WaitForResultServerPodsWithNodeSelector(map[string]string{"node-role.kubernetes.io/worker": ""}, tp.Name+"-master", tp.Name+"-worker"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.WaitForSuiteScansStatusAnyResult(f.OperatorNamespace, b, compv1alpha1.PhaseDone, compv1alpha1.ResultNonCompliant, compv1alpha1.ResultCompliant); err != nil {
+		t.Fatalf("ComplianceSuite %s did not complete: %v", b, err)
+	}
+}
+
+// TestHighProfileManualRulesHaveInstructions verifies that all MANUAL rules in high profiles have instructions.
+// This test is serial because high profile scans are resource-intensive and long-running.
+func TestHighProfileManualRulesHaveInstructions(t *testing.T) {
+	f := framework.Global
+	// The binding names each scan after its profile, so the profiles are
+	// also the locks.
+	highProfiles := []string{"ocp4-high", "ocp4-high-node", "rhcos4-high"}
+	f.HoldScanLocks(t, highProfiles...)
+
+	suiteName := framework.GetObjNameFromTest(t)
+	profiles := make([]compv1alpha1.NamedObjectReference, 0, len(highProfiles))
+	for _, name := range highProfiles {
+		profiles = append(profiles, compv1alpha1.NamedObjectReference{
+			APIGroup: "compliance.openshift.io/v1alpha1",
+			Kind:     "Profile",
+			Name:     name,
+		})
+	}
+	scanSettingBinding := compv1alpha1.ScanSettingBinding{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      suiteName,
+			Namespace: f.OperatorNamespace,
+		},
+		Profiles: profiles,
+		SettingsRef: &compv1alpha1.NamedObjectReference{
+			APIGroup: "compliance.openshift.io/v1alpha1",
+			Kind:     "ScanSetting",
+			Name:     "default",
+		},
+	}
+
+	// Create the ScanSettingBinding
+	if err := f.Client.Create(context.TODO(), &scanSettingBinding, nil); err != nil {
+		t.Fatalf("Failed to create ScanSettingBinding: %s", err)
+	}
+	defer f.Client.Delete(context.TODO(), &scanSettingBinding)
+
+	// Wait for the suite to complete
+	if err := f.WaitForSuiteScansStatusAnyResult(f.OperatorNamespace, suiteName, compv1alpha1.PhaseDone, compv1alpha1.ResultCompliant, compv1alpha1.ResultNonCompliant, compv1alpha1.ResultInconsistent); err != nil {
+		t.Fatalf("Failed waiting for suite to complete: %s", err)
+	}
+
+	// Get all MANUAL ComplianceCheckResults for this suite
+	checkResults := &compv1alpha1.ComplianceCheckResultList{}
+	if err := f.Client.List(context.TODO(), checkResults,
+		client.InNamespace(f.OperatorNamespace),
+		client.MatchingLabels{
+			compv1alpha1.ComplianceCheckResultStatusLabel: string(compv1alpha1.CheckResultManual),
+			compv1alpha1.SuiteLabel:                       suiteName,
+		},
+	); err != nil {
+		t.Fatalf("Failed to list ComplianceCheckResults: %s", err)
+	}
+
+	if len(checkResults.Items) == 0 {
+		t.Fatalf("No MANUAL check results found for suite %s", suiteName)
+	}
+
+	t.Logf("Found %d MANUAL check results to verify", len(checkResults.Items))
+
+	// Check that all MANUAL rules have instructions
+	var rulesWithoutInstructions []string
+	for _, checkResult := range checkResults.Items {
+		if checkResult.Instructions == "" {
+			rulesWithoutInstructions = append(rulesWithoutInstructions, checkResult.Name)
+			t.Logf("MANUAL rule '%s' does not have instructions", checkResult.Name)
+		} else {
+			t.Logf("MANUAL rule '%s' has instructions", checkResult.Name)
+		}
+	}
+
+	if len(rulesWithoutInstructions) > 0 {
+		t.Fatalf("Found %d MANUAL rules without instructions: %v", len(rulesWithoutInstructions), rulesWithoutInstructions)
+	}
+
+	t.Logf("All %d MANUAL rules in high profiles have instructions", len(checkResults.Items))
+}
+
+// TestOpenSCAPRuleMetadataPropagation is not parallel: the aggregator finds a
+// Rule's custom labels and annotations by rule ID in every ProfileBundle
+// (ROX-39204), so it can take them from another test's bundle with the same
+// content while that bundle exists.
+func TestOpenSCAPRuleMetadataPropagation(t *testing.T) {
+	f := framework.Global
+
+	testName := framework.GetObjNameFromTest(t)
+	tpName := fmt.Sprintf("%s-tp", testName)
+	ssbName := fmt.Sprintf("%s-ssb", testName)
+	testNamespace := f.OperatorNamespace
+	ruleName := "ocp4-api-server-audit-log-path"
+
+	var rule compv1alpha1.Rule
+	err := f.Client.Get(context.TODO(), types.NamespacedName{
+		Name:      ruleName,
+		Namespace: testNamespace,
+	}, &rule)
+	if err != nil {
+		t.Fatalf("Failed to get Rule %s: %v", ruleName, err)
+	}
+
+	customLabels := map[string]string{
+		"e2e-business-unit": "security-ops",
+		"e2e-risk-tier":     "high",
+	}
+	customAnnotations := map[string]string{
+		"e2e-internal-id":   "SEC-9001",
+		"e2e-audit-contact": "compliance-team",
+	}
+
+	if rule.Labels == nil {
+		rule.Labels = make(map[string]string)
+	}
+	for k, v := range customLabels {
+		rule.Labels[k] = v
+	}
+	if rule.Annotations == nil {
+		rule.Annotations = make(map[string]string)
+	}
+	for k, v := range customAnnotations {
+		rule.Annotations[k] = v
+	}
+
+	err = f.Client.Update(context.TODO(), &rule)
+	if err != nil {
+		t.Fatalf("Failed to add custom metadata to Rule: %v", err)
+	}
+	defer func() {
+		var cleanupRule compv1alpha1.Rule
+		if getErr := f.Client.Get(context.TODO(), types.NamespacedName{
+			Name: ruleName, Namespace: testNamespace,
+		}, &cleanupRule); getErr == nil {
+			for k := range customLabels {
+				delete(cleanupRule.Labels, k)
+			}
+			for k := range customAnnotations {
+				delete(cleanupRule.Annotations, k)
+			}
+			_ = f.Client.Update(context.TODO(), &cleanupRule)
+		}
+	}()
+
+	tp := &compv1alpha1.TailoredProfile{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      tpName,
+			Namespace: testNamespace,
+		},
+		Spec: compv1alpha1.TailoredProfileSpec{
+			Title:       "OpenSCAP Metadata Propagation Test",
+			Description: "Tests that custom metadata on Rules propagates through the aggregator",
+			Extends:     "ocp4-cis",
+			EnableRules: []compv1alpha1.RuleReferenceSpec{
+				{
+					Name:      ruleName,
+					Rationale: "Verify metadata propagation via OpenSCAP aggregator",
+				},
+			},
+		},
+	}
+
+	err = f.Client.Create(context.TODO(), tp, nil)
+	if err != nil {
+		t.Fatalf("Failed to create TailoredProfile: %v", err)
+	}
+	defer f.Client.Delete(context.TODO(), tp)
+
+	ssb := &compv1alpha1.ScanSettingBinding{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      ssbName,
+			Namespace: testNamespace,
+		},
+		Profiles: []compv1alpha1.NamedObjectReference{
+			{
+				APIGroup: "compliance.openshift.io/v1alpha1",
+				Kind:     "TailoredProfile",
+				Name:     tpName,
+			},
+		},
+		SettingsRef: &compv1alpha1.NamedObjectReference{
+			APIGroup: "compliance.openshift.io/v1alpha1",
+			Kind:     "ScanSetting",
+			Name:     "default",
+		},
+	}
+
+	err = f.Client.Create(context.TODO(), ssb, nil)
+	if err != nil {
+		t.Fatalf("Failed to create ScanSettingBinding: %v", err)
+	}
+	defer f.Client.Delete(context.TODO(), ssb)
+
+	err = f.WaitForSuiteScansStatusAnyResult(testNamespace, ssbName, compv1alpha1.PhaseDone, compv1alpha1.ResultNotApplicable, compv1alpha1.ResultNonCompliant)
+	if err != nil {
+		t.Fatalf("Scan did not complete: %v", err)
+	}
+
+	checkResultName := fmt.Sprintf("%s-%s", tpName, "api-server-audit-log-path")
+	var checkResult compv1alpha1.ComplianceCheckResult
+	err = f.Client.Get(context.TODO(), types.NamespacedName{
+		Name:      checkResultName,
+		Namespace: testNamespace,
+	}, &checkResult)
+	if err != nil {
+		t.Fatalf("Failed to get ComplianceCheckResult %s: %v", checkResultName, err)
+	}
+
+	for k, v := range customLabels {
+		if checkResult.Labels[k] != v {
+			t.Errorf("expected label %s=%s, got %q", k, v, checkResult.Labels[k])
+		}
+	}
+	for k, v := range customAnnotations {
+		if checkResult.Annotations[k] != v {
+			t.Errorf("expected annotation %s=%s, got %q", k, v, checkResult.Annotations[k])
+		}
+	}
+
+	if checkResult.Labels[compv1alpha1.ComplianceScanLabel] != tpName {
+		t.Errorf("operator-managed scan label should not be overridden, got %q", checkResult.Labels[compv1alpha1.ComplianceScanLabel])
+	}
+}
+
+func TestTokenRulesPassOauthClientsConfigurable(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+	// Changes the cluster OAuth clients; see TestPlatformAndNodeSuiteScan.
+	f.HoldScanLocks(t, "cluster-oauth")
+	suiteName := framework.GetObjNameFromTest(t)
+	tp := &compv1alpha1.TailoredProfile{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      suiteName,
+			Namespace: f.OperatorNamespace,
+		},
+		Spec: compv1alpha1.TailoredProfileSpec{
+			Title:       "oauthRules",
+			Description: "oauthRules",
+			EnableRules: []compv1alpha1.RuleReferenceSpec{
+				{
+					Name:      "ocp4-oauth-or-oauthclient-token-maxage",
+					Rationale: "To be tested",
+				},
+				{
+					Name:      "ocp4-oauth-or-oauthclient-inactivity-timeout",
+					Rationale: "To be tested",
+				},
+			},
+			SetValues: []compv1alpha1.VariableValueSpec{
+				{
+					Name:      "ocp4-var-oauth-token-maxage",
+					Value:     "28800",
+					Rationale: "Set token max age to 28800 seconds",
+				},
+			},
+		},
+	}
+	createTPErr := f.Client.Create(context.TODO(), tp, nil)
+	if createTPErr != nil {
+		t.Fatal(createTPErr)
+	}
+	defer f.Client.Delete(context.TODO(), tp)
+
+	ssb := &compv1alpha1.ScanSettingBinding{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      suiteName,
+			Namespace: f.OperatorNamespace,
+		},
+		Profiles: []compv1alpha1.NamedObjectReference{
+			{
+				APIGroup: "compliance.openshift.io/v1alpha1",
+				Kind:     "TailoredProfile",
+				Name:     suiteName,
+			},
+		},
+		SettingsRef: &compv1alpha1.NamedObjectReference{
+			APIGroup: "compliance.openshift.io/v1alpha1",
+			Kind:     "ScanSetting",
+			Name:     "default",
+		},
+	}
+	err := f.Client.Create(context.TODO(), ssb, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Client.Delete(context.TODO(), ssb)
+
+	// Wait for initial scan to complete and verify non-compliant
+	if err := f.WaitForSuiteScansStatus(f.OperatorNamespace, suiteName, compv1alpha1.PhaseDone, compv1alpha1.ResultNonCompliant); err != nil {
+		t.Fatal(err)
+	}
+
+	originalConfigs, err := f.GetOAuthClientConfigs()
+	if err != nil {
+		t.Fatalf("failed to get oauth client configs: %s", err)
+	}
+	if err := f.UpdateOAuthClientConfigs(28800, 600); err != nil {
+		t.Fatalf("failed to update oauth client configs: %s", err)
+	}
+	defer func() {
+		if restoreErr := f.RestoreOAuthClientConfigs(originalConfigs); restoreErr != nil {
+			t.Logf("failed to restore oauth client configs: %v", restoreErr)
+		}
+	}()
+
+	// Re-run the suite
+	if err := f.RescanSuite(suiteName, f.OperatorNamespace); err != nil {
+		t.Fatalf("failed to rescan suite: %s", err)
+	}
+
+	// Wait for scans to restart
+	if err := f.WaitForSuiteScansStatus(f.OperatorNamespace, suiteName, compv1alpha1.PhaseRunning, compv1alpha1.ResultNotAvailable); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wait for scans to complete and verify compliant
+	if err := f.WaitForSuiteScansStatus(f.OperatorNamespace, suiteName, compv1alpha1.PhaseDone, compv1alpha1.ResultCompliant); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestKubeletConfigIsScannedAcrossReruns is a regression test for the runtime
+// kubeletconfig delivery path. The operator collects each node's kubeletconfig
+// and makes it available to the scanner at the path the kubelet content rules
+// read. If that delivery breaks (e.g. the file is not present where the rule
+// looks), every kubelet `yamlfile_value` check with check_existence:all_exist
+// silently fails. This test scans two kubelet rules that PASS on a default
+// OpenShift node (anonymous auth disabled, authorization mode Webhook) and
+// asserts they actually PASS - which can only happen if the runtime
+// kubeletconfig was delivered and read. It then re-runs the scan on the same
+// nodes and asserts the checks still PASS, guarding against a non-idempotent
+// delivery that only fails on the second and later scans on a node.
+func TestKubeletConfigIsScannedAcrossReruns(t *testing.T) {
+	t.Parallel()
+	f := framework.Global
+	tpName := framework.GetObjNameFromTest(t)
+	bindingName := tpName + "-binding"
+
+	tp := &compv1alpha1.TailoredProfile{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      tpName,
+			Namespace: f.OperatorNamespace,
+			// A TailoredProfile with no extends defaults to a Platform scan;
+			// the kubelet rules must run in a node scan.
+			Annotations: map[string]string{
+				compv1alpha1.ProductTypeAnnotation: string(compv1alpha1.ScanTypeNode),
+			},
+		},
+		Spec: compv1alpha1.TailoredProfileSpec{
+			Title:       "kubeletconfig runtime delivery regression",
+			Description: "Verifies the runtime kubeletconfig is delivered to the scanner",
+			EnableRules: []compv1alpha1.RuleReferenceSpec{
+				{Name: "ocp4-kubelet-anonymous-auth", Rationale: "verify runtime kubeletconfig delivery"},
+				{Name: "ocp4-kubelet-authorization-mode", Rationale: "verify runtime kubeletconfig delivery"},
+			},
+		},
+	}
+	if err := f.Client.Create(context.TODO(), tp, nil); err != nil {
+		t.Fatalf("failed to create tailored profile %s: %s", tpName, err)
+	}
+	defer f.Client.Delete(context.TODO(), tp)
+
+	ssb := &compv1alpha1.ScanSettingBinding{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      bindingName,
+			Namespace: f.OperatorNamespace,
+		},
+		Profiles: []compv1alpha1.NamedObjectReference{
+			{Name: tpName, Kind: "TailoredProfile", APIGroup: "compliance.openshift.io/v1alpha1"},
+		},
+		SettingsRef: &compv1alpha1.NamedObjectReference{
+			Name: "default", Kind: "ScanSetting", APIGroup: "compliance.openshift.io/v1alpha1",
+		},
+	}
+	if err := f.Client.Create(context.TODO(), ssb, nil); err != nil {
+		t.Fatalf("failed to create scan setting binding %s: %s", bindingName, err)
+	}
+	defer f.Client.Delete(context.TODO(), ssb)
+
+	// A node TailoredProfile produces per-role scans; assert against the master scan.
+	scanName := tpName + "-master"
+	kubeletChecks := []struct{ suffix, id string }{
+		{"kubelet-anonymous-auth", "xccdf_org.ssgproject.content_rule_kubelet_anonymous_auth"},
+		{"kubelet-authorization-mode", "xccdf_org.ssgproject.content_rule_kubelet_authorization_mode"},
+	}
+
+	assertKubeletChecksPass := func(phase string) {
+		if err := f.WaitForSuiteScansStatusAnyResult(f.OperatorNamespace, bindingName, compv1alpha1.PhaseDone,
+			compv1alpha1.ResultCompliant, compv1alpha1.ResultNonCompliant); err != nil {
+			t.Fatalf("%s: scan did not finish: %s", phase, err)
+		}
+		for _, c := range kubeletChecks {
+			check := compv1alpha1.ComplianceCheckResult{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      fmt.Sprintf("%s-%s", scanName, c.suffix),
+					Namespace: f.OperatorNamespace,
+				},
+				ID:       c.id,
+				Status:   compv1alpha1.CheckResultPass,
+				Severity: compv1alpha1.CheckResultSeverityMedium,
+			}
+			if err := f.AssertHasCheck(bindingName, scanName, check); err != nil {
+				t.Fatalf("%s: kubelet check %q is not PASS - the runtime kubeletconfig was likely not delivered to the scanner: %s", phase, c.suffix, err)
+			}
+		}
+	}
+
+	// First scan: the kubeletconfig must be delivered and read.
+	assertKubeletChecksPass("initial scan")
+
+	// Re-run on the same nodes: catches a non-idempotent delivery that only
+	// breaks on the second and later scans on a node.
+	if err := f.ReRunScan(scanName, f.OperatorNamespace); err != nil {
+		t.Fatalf("failed to re-run scan %s: %s", scanName, err)
+	}
+	assertKubeletChecksPass("re-run scan")
 }

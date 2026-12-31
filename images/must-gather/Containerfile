@@ -1,4 +1,4 @@
-FROM registry.redhat.io/ubi9/ubi-minimal:latest
+FROM registry.redhat.io/ubi9/ubi-minimal-pqc:latest
 
 LABEL \
         io.k8s.display-name="must-gather cli for compliance-operator" \
@@ -14,7 +14,7 @@ LABEL \
         com.redhat.component="openshift-compliance-must-gather-container" \
         io.openshift.maintainer.product="OpenShift Container Platform" \
         io.openshift.maintainer.component="Compliance Operator" \
-        version=1.7.1
+        version=1.11.0-dev
 
 # Install openshift-clients, jq, tar, and rsync, which are required for
 # must-gather.

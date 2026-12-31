@@ -3,6 +3,7 @@ package framework
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,9 +18,15 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/mod/semver"
+
 	compv1alpha1 "github.com/ComplianceAsCode/compliance-operator/pkg/apis/compliance/v1alpha1"
 	"github.com/ComplianceAsCode/compliance-operator/pkg/utils"
+	configv1 "github.com/openshift/api/config/v1"
 	imagev1 "github.com/openshift/api/image/v1"
+	mcfgv1 "github.com/openshift/api/machineconfiguration/v1"
+	operatorv1 "github.com/openshift/api/operator/v1"
+	tlspkg "github.com/openshift/controller-runtime-common/pkg/tls"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -30,6 +37,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -387,12 +395,19 @@ func (f *Framework) AssertMetricsEndpointUsesHTTPVersion(endpoint, version strin
 	}
 
 	curlCMD := "curl -i -ks " + endpoint
+
+	overrides, err := generateTestPodOverrides(curlCMD)
+	if err != nil {
+		return err
+	}
+
 	// We're just under test.
 	// G204 (CWE-78): Subprocess launched with variable (Confidence: HIGH, Severity: MEDIUM)
 	// #nosec
 	cmd := exec.Command(ocPath,
 		"run", "--rm", "-i", "--restart=Never", "--image=registry.fedoraproject.org/fedora-minimal:latest",
-		"-n", f.OperatorNamespace, fmt.Sprintf("metrics-test-%d", time.Now().UnixNano()), "--", "bash", "-c", curlCMD,
+		"-n", f.OperatorNamespace, "--overrides="+overrides,
+		fmt.Sprintf("metrics-test-%d", time.Now().UnixNano()), "--", "bash", "-c", curlCMD,
 	)
 
 	out, err := cmd.CombinedOutput()
@@ -481,17 +496,24 @@ var ErrAlertManagerRBACUnavailable = errors.New("AlertManager RBAC unavailable")
 var alertManagerRoleNames = []string{"monitoring-alertmanager-view", "monitoring-alertmanager-edit"}
 
 // SetupRBACForMetricsTest creates a SA and binds cluster-monitoring-view plus an AlertManager Role in openshift-monitoring (view or edit).
-// No custom ClusterRole/Role is created.
+// No custom ClusterRole/Role is created. If a step after creating the SA fails, it removes what it created,
+// so callers defer CleanUpRBACForMetricsTest only once it succeeds.
 func (f *Framework) SetupRBACForMetricsTest() error {
 	_, err := runOCandGetOutput([]string{
 		"create", "sa", PrometheusTestSA, "-n", f.OperatorNamespace})
 	if err != nil {
 		return fmt.Errorf("Failed to create service account: %v", err)
 	}
+	undo := func() {
+		if cleanupErr := f.CleanUpRBACForMetricsTest(); cleanupErr != nil {
+			log.Printf("failed to clean up the metrics test RBAC after a failed setup: %v", cleanupErr)
+		}
+	}
 
 	_, err = runOCandGetOutput([]string{
 		"adm", "policy", "add-cluster-role-to-user", "cluster-monitoring-view", "-z", PrometheusTestSA, "-n", f.OperatorNamespace})
 	if err != nil {
+		undo()
 		return fmt.Errorf("Failed to add cluster-monitoring-view role: %v", err)
 	}
 
@@ -515,6 +537,7 @@ func (f *Framework) SetupRBACForMetricsTest() error {
 	if strings.TrimSpace(lastOut) != "" {
 		errMsg += "; oc output: " + strings.TrimSpace(lastOut)
 	}
+	undo()
 	return fmt.Errorf("%w (%s)", ErrAlertManagerRBACUnavailable, errMsg)
 }
 
@@ -699,12 +722,18 @@ func getMetricResults(namespace string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	overrides, err := generateTestPodOverrides(getTestMetricsCMD(namespace))
+	if err != nil {
+		return "", err
+	}
+
 	// We're just under test.
 	// G204 (CWE-78): Subprocess launched with variable (Confidence: HIGH, Severity: MEDIUM)
 	// #nosec
 	cmd := exec.Command(ocPath,
 		"run", "--rm", "-i", "--restart=Never", "--image=registry.fedoraproject.org/fedora-minimal:latest",
-		"-n", namespace, fmt.Sprintf("metrics-test-%d", time.Now().UnixNano()), "--", "bash", "-c",
+		"-n", namespace, "--overrides="+overrides,
+		fmt.Sprintf("metrics-test-%d", time.Now().UnixNano()), "--", "bash", "-c",
 		getTestMetricsCMD(namespace),
 	)
 	out, err := cmd.CombinedOutput()
@@ -712,6 +741,30 @@ func getMetricResults(namespace string) (string, error) {
 		return "", fmt.Errorf("error getting output %s", err)
 	}
 	return string(out), nil
+}
+
+// WaitForMetricOutputContainsAll polls the operator metrics-co scrape (same path as getMetricResults)
+// until the response body contains every substring.
+func WaitForMetricOutputContainsAll(namespace string, substrings []string, timeout, interval time.Duration) error {
+	var lastMiss string
+	err := wait.Poll(interval, timeout, func() (bool, error) {
+		out, gerr := getMetricResults(namespace)
+		if gerr != nil {
+			lastMiss = gerr.Error()
+			return false, nil
+		}
+		for _, s := range substrings {
+			if !strings.Contains(out, s) {
+				lastMiss = fmt.Sprintf("missing substring %q", s)
+				return false, nil
+			}
+		}
+		return true, nil
+	})
+	if err != nil {
+		return fmt.Errorf("wait for metric substrings: %w (last: %s)", err, lastMiss)
+	}
+	return nil
 }
 
 func getTestMetricsCMD(namespace string) string {
@@ -857,6 +910,63 @@ func generatePodOverrides(command string) (string, error) {
 	b, err := json.Marshal(m)
 	if err != nil {
 		return "", fmt.Errorf("marshal pod overrides: %w", err)
+	}
+	return string(b), nil
+}
+
+// buildTestPodOverridesMap builds a restricted:latest PodSecurity overrides
+// map for an oc-run pod.  When labels is non-nil the map includes a metadata
+// section so callers can attach pod labels (e.g. workload:scanner).
+func buildTestPodOverridesMap(command string, labels map[string]string) map[string]interface{} {
+	m := map[string]interface{}{
+		"spec": map[string]interface{}{
+			"securityContext": map[string]interface{}{
+				"runAsNonRoot":   true,
+				"seccompProfile": map[string]interface{}{"type": "RuntimeDefault"},
+			},
+			"containers": []map[string]interface{}{
+				{
+					"name":    "test",
+					"image":   "registry.fedoraproject.org/fedora-minimal:latest",
+					"command": []string{"bash", "-c", command},
+					"securityContext": map[string]interface{}{
+						"allowPrivilegeEscalation": false,
+						"runAsNonRoot":             true,
+						"capabilities":             map[string]interface{}{"drop": []string{"ALL"}},
+						"seccompProfile":           map[string]interface{}{"type": "RuntimeDefault"},
+					},
+				},
+			},
+		},
+	}
+	if len(labels) > 0 {
+		m["metadata"] = map[string]interface{}{
+			"labels": labels,
+		}
+	}
+	return m
+}
+
+// generateTestPodOverrides returns JSON overrides that add a restricted:latest
+// PodSecurity context to an oc-run pod. Use this for test pods that need to
+// pass PodSecurity admission but don't target the result server.
+func generateTestPodOverrides(command string) (string, error) {
+	m := buildTestPodOverridesMap(command, nil)
+	b, err := json.Marshal(m)
+	if err != nil {
+		return "", fmt.Errorf("marshal test pod overrides: %w", err)
+	}
+	return string(b), nil
+}
+
+// generateResultServerTestOverrides returns JSON overrides like
+// generateTestPodOverrides, but also sets the workload:scanner label so the
+// pod matches the result server's ingress NetworkPolicy.
+func generateResultServerTestOverrides(command string) (string, error) {
+	m := buildTestPodOverridesMap(command, map[string]string{"workload": "scanner"})
+	b, err := json.Marshal(m)
+	if err != nil {
+		return "", fmt.Errorf("marshal result server test pod overrides: %w", err)
 	}
 	return string(b), nil
 }
@@ -1097,4 +1207,601 @@ func (f *Framework) getAlertManagerURL() (string, error) {
 
 	// Fallback to service URL
 	return "alertmanager-main.openshift-monitoring.svc.cluster.local:9093", nil
+}
+
+// GetClusterAPIServer fetches the APIServer "cluster" resource.
+func (f *Framework) GetClusterAPIServer() (*configv1.APIServer, error) {
+	apiServer := &configv1.APIServer{}
+	key := types.NamespacedName{Name: clusterSingletonName}
+	if err := f.Client.Get(context.TODO(), key, apiServer); err != nil {
+		return nil, fmt.Errorf("failed to get APIServer cluster resource: %w", err)
+	}
+	return apiServer, nil
+}
+
+// SetAPIServerAuditProfile sets the audit profile of the cluster APIServer and,
+// if that changes it, waits for kube-apiserver to roll out the change: the
+// kube-apiserver operator makes a new revision for it and installs that on
+// every control plane node, one node at a time.
+func (f *Framework) SetAPIServerAuditProfile(profile configv1.AuditProfileType) error {
+	if profile == "" {
+		// The API defaults an unset profile to Default.
+		profile = configv1.DefaultAuditProfileType
+	}
+	// Note the operator's latest revision before the change, so the wait
+	// below can tell the revision made for it from earlier ones. Without it
+	// the change can't be waited for, so fail before changing anything. Retry
+	// for a while first: a kube-apiserver may be restarting from an earlier
+	// change, such as the remediation this undoes.
+	kas := &operatorv1.KubeAPIServer{}
+	var kasErr error
+	if err := wait.PollImmediate(RetryInterval, 2*time.Minute, func() (bool, error) {
+		kasErr = f.Client.Get(context.TODO(), types.NamespacedName{Name: clusterSingletonName}, kas)
+		if kasErr != nil {
+			log.Printf("failed to get the kube-apiserver operator status: %s... retrying", kasErr)
+			return false, nil
+		}
+		return true, nil
+	}); err != nil {
+		return fmt.Errorf("can't read the kube-apiserver operator status, so the APIServer audit profile was not set to %s: %w (last error: %v)", profile, err, kasErr)
+	}
+
+	changed := false
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		apiServer, err := f.GetClusterAPIServer()
+		if err != nil {
+			return err
+		}
+		if apiServer.Spec.Audit.Profile == profile {
+			return nil
+		}
+		apiServer.Spec.Audit.Profile = profile
+		if err := f.Client.Update(context.TODO(), apiServer); err != nil {
+			return err
+		}
+		changed = true
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("failed to set the APIServer audit profile to %s: %w", profile, err)
+	}
+	if !changed {
+		return nil
+	}
+	log.Printf("set the APIServer audit profile to %s, waiting for kube-apiserver to roll it out", profile)
+	return f.waitForKubeAPIServerRollout(kas.Status.LatestAvailableRevision)
+}
+
+// waitForKubeAPIServerRollout waits until the kube-apiserver operator has a
+// revision newer than prevRevision and every control plane node runs it.
+func (f *Framework) waitForKubeAPIServerRollout(prevRevision int32) error {
+	start := time.Now()
+	var lastErr error
+	err := wait.PollImmediate(RetryInterval, Timeout, func() (bool, error) {
+		kas := &operatorv1.KubeAPIServer{}
+		if err := f.Client.Get(context.TODO(), types.NamespacedName{Name: clusterSingletonName}, kas); err != nil {
+			// The kube-apiserver serving the request may be the one
+			// restarting; try again.
+			lastErr = err
+			log.Printf("failed to get the kube-apiserver operator status: %s... retrying", err)
+			return false, nil
+		}
+		latest := kas.Status.LatestAvailableRevision
+		if latest <= prevRevision {
+			lastErr = fmt.Errorf("no kube-apiserver revision newer than %d yet", prevRevision)
+			log.Printf("%s... retrying", lastErr)
+			return false, nil
+		}
+		for _, node := range kas.Status.NodeStatuses {
+			if node.CurrentRevision != latest {
+				lastErr = fmt.Errorf("node %s runs kube-apiserver revision %d, not %d yet", node.NodeName, node.CurrentRevision, latest)
+				log.Printf("%s... retrying", lastErr)
+				return false, nil
+			}
+		}
+		log.Printf("every control plane node runs kube-apiserver revision %d (%s)", latest, time.Since(start).Round(time.Second))
+		return true, nil
+	})
+	if err != nil {
+		return fmt.Errorf("kube-apiserver did not roll out a revision newer than %d: %w (last error: %v)", prevRevision, err, lastErr)
+	}
+	return nil
+}
+
+// GetExpectedMinTLSVersion returns the expected minimum TLS version string
+// (e.g., "TLSv1.2", "TLSv1.3") for the metrics endpoint based on the
+// cluster's APIServer TLS configuration and adherence policy.
+func (f *Framework) GetExpectedMinTLSVersion(apiServer *configv1.APIServer) string {
+	profile := extractTLSProfileForTest(apiServer)
+	spec, err := tlspkg.GetTLSProfileSpec(profile)
+	if err != nil {
+		// Fall back to Intermediate defaults if profile resolution fails.
+		spec = *configv1.TLSProfiles[configv1.TLSProfileIntermediateType]
+	}
+	switch spec.MinTLSVersion {
+	case configv1.VersionTLS10:
+		return "TLSv1.0"
+	case configv1.VersionTLS11:
+		return "TLSv1.1"
+	case configv1.VersionTLS12:
+		return "TLSv1.2"
+	case configv1.VersionTLS13:
+		return "TLSv1.3"
+	default:
+		return "TLSv1.2"
+	}
+}
+
+// tlsVersionNumber maps a TLS version string (e.g. "TLSv1.2") to a numeric
+// value for comparison. Higher values mean newer TLS versions.
+var tlsVersionNumber = map[string]int{
+	"TLSv1.0": 10,
+	"TLSv1.1": 11,
+	"TLSv1.2": 12,
+	"TLSv1.3": 13,
+}
+
+// parseTLSVersionFromCurlOutput extracts the TLS version string from curl
+// verbose output containing an "SSL connection using TLSvX.Y" line.
+func parseTLSVersionFromCurlOutput(output string) string {
+	re := regexp.MustCompile(`TLSv1\.[0-3]`)
+	return re.FindString(output)
+}
+
+// tlsVersionAtLeast returns true if actual >= minimum using the TLS version
+// ordering. Both arguments should be strings like "TLSv1.2".
+func tlsVersionAtLeast(actual, minimum string) bool {
+	a, aOK := tlsVersionNumber[actual]
+	m, mOK := tlsVersionNumber[minimum]
+	if !aOK || !mOK {
+		return false
+	}
+	return a >= m
+}
+
+// AssertMetricsEndpointMinTLSVersion uses curl to connect to the metrics
+// endpoint and verifies the negotiated TLS version is at least the expected
+// minimum. The server may negotiate a higher version than the minimum (e.g.
+// TLS 1.3 when the minimum is 1.2), which is correct behavior.
+func (f *Framework) AssertMetricsEndpointMinTLSVersion(expectedMinTLSVersion string) error {
+	endpoint := fmt.Sprintf("https://metrics.%s.svc:8585/metrics-co", f.OperatorNamespace)
+	curlCMD := fmt.Sprintf("curl -vks %s 2>&1 | grep 'SSL connection'", endpoint)
+
+	ocPath, err := exec.LookPath("oc")
+	if err != nil {
+		return fmt.Errorf("oc not found: %w", err)
+	}
+
+	overrides, err := generateTestPodOverrides(curlCMD)
+	if err != nil {
+		return err
+	}
+
+	var lastErr error
+	timeouterr := wait.Poll(RetryInterval, Timeout, func() (bool, error) {
+		// #nosec G204
+		cmd := exec.Command(ocPath,
+			"run", "--rm", "-i", "--restart=Never",
+			"--image=registry.fedoraproject.org/fedora-minimal:latest",
+			"-n", f.OperatorNamespace, "--overrides="+overrides,
+			"tls-version-test",
+			"--", "bash", "-c", curlCMD,
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			lastErr = fmt.Errorf("curl command failed: %v, output: %s", err, string(out))
+			log.Printf("%v... retrying\n", lastErr)
+			return false, nil
+		}
+
+		output := string(out)
+		actual := parseTLSVersionFromCurlOutput(output)
+		if actual == "" {
+			lastErr = fmt.Errorf("could not parse TLS version from output: %s", output)
+			log.Printf("%v... retrying\n", lastErr)
+			return false, nil
+		}
+		if !tlsVersionAtLeast(actual, expectedMinTLSVersion) {
+			lastErr = fmt.Errorf("negotiated TLS version %s is below minimum %s", actual, expectedMinTLSVersion)
+			log.Printf("%v... retrying\n", lastErr)
+			return false, nil
+		}
+		log.Printf("metrics endpoint using %s (minimum: %s)\n", actual, expectedMinTLSVersion)
+		return true, nil
+	})
+	if timeouterr != nil {
+		if lastErr != nil {
+			return lastErr
+		}
+		return timeouterr
+	}
+	return nil
+}
+
+// AssertResultServerMinTLSVersion verifies that the result server created for
+// the given scan uses the expected minimum TLS version. It fetches client
+// certificates from the scan's Kubernetes secret and uses curl with mTLS to
+// connect to the result server endpoint.
+func (f *Framework) AssertResultServerMinTLSVersion(scanName, expectedMinTLSVersion string) error {
+	ocPath, err := exec.LookPath("oc")
+	if err != nil {
+		return fmt.Errorf("oc not found: %w", err)
+	}
+
+	var lastErr error
+	timeouterr := wait.Poll(RetryInterval, Timeout, func() (bool, error) {
+		clientCertSecret, err := f.KubeClient.CoreV1().Secrets(f.OperatorNamespace).Get(
+			context.TODO(), "result-client-cert-"+scanName, metav1.GetOptions{},
+		)
+		if err != nil {
+			lastErr = fmt.Errorf("failed to get client cert secret: %v", err)
+			log.Printf("%v... retrying\n", lastErr)
+			return false, nil
+		}
+
+		certB64 := base64.StdEncoding.EncodeToString(clientCertSecret.Data["tls.crt"])
+		keyB64 := base64.StdEncoding.EncodeToString(clientCertSecret.Data["tls.key"])
+
+		endpoint := fmt.Sprintf("https://%s-rs:8443/", scanName)
+		curlCMD := fmt.Sprintf(
+			"echo '%s' | base64 -d > /tmp/client.crt && "+
+				"echo '%s' | base64 -d > /tmp/client.key && "+
+				"curl -vks --cert /tmp/client.crt --key /tmp/client.key %s 2>&1 | grep 'SSL connection'",
+			certB64, keyB64, endpoint,
+		)
+
+		overrides, err := generateResultServerTestOverrides(curlCMD)
+		if err != nil {
+			return false, err
+		}
+
+		// #nosec G204
+		cmd := exec.Command(ocPath,
+			"run", "--rm", "-i", "--restart=Never",
+			"--image=registry.fedoraproject.org/fedora-minimal:latest",
+			"-n", f.OperatorNamespace, "--overrides="+overrides,
+			"rs-tls-version-test",
+			"--", "bash", "-c", curlCMD,
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			lastErr = fmt.Errorf("curl command failed: %v, output: %s", err, string(out))
+			log.Printf("%v... retrying\n", lastErr)
+			return false, nil
+		}
+
+		output := string(out)
+		actual := parseTLSVersionFromCurlOutput(output)
+		if actual == "" {
+			lastErr = fmt.Errorf("could not parse TLS version from result server output: %s", output)
+			log.Printf("%v... retrying\n", lastErr)
+			return false, nil
+		}
+		if !tlsVersionAtLeast(actual, expectedMinTLSVersion) {
+			lastErr = fmt.Errorf("result server negotiated TLS version %s is below minimum %s", actual, expectedMinTLSVersion)
+			log.Printf("%v... retrying\n", lastErr)
+			return false, nil
+		}
+		log.Printf("result server using %s (minimum: %s)\n", actual, expectedMinTLSVersion)
+		return true, nil
+	})
+	if timeouterr != nil {
+		if lastErr != nil {
+			return lastErr
+		}
+		return timeouterr
+	}
+	return nil
+}
+
+// AssertMetricsEndpointRejectsTLSVersion verifies that the metrics endpoint
+// rejects connections limited to the given TLS version. This is the inverse of
+// AssertMetricsEndpointMinTLSVersion: it proves the server's floor is actually
+// above the given version by confirming the handshake fails.
+func (f *Framework) AssertMetricsEndpointRejectsTLSVersion(rejectedTLSVersion string) error {
+	endpoint := fmt.Sprintf("https://metrics.%s.svc:8585/metrics-co", f.OperatorNamespace)
+	curlCMD := fmt.Sprintf("curl -vks --tls-max %s %s 2>&1", rejectedTLSVersion, endpoint)
+
+	ocPath, err := exec.LookPath("oc")
+	if err != nil {
+		return fmt.Errorf("oc not found: %w", err)
+	}
+
+	overrides, err := generateTestPodOverrides(curlCMD)
+	if err != nil {
+		return err
+	}
+
+	var lastErr error
+	timeouterr := wait.Poll(RetryInterval, Timeout, func() (bool, error) {
+		// #nosec G204
+		cmd := exec.Command(ocPath,
+			"run", "--rm", "-i", "--restart=Never",
+			"--image=registry.fedoraproject.org/fedora-minimal:latest",
+			"-n", f.OperatorNamespace, "--overrides="+overrides,
+			"tls-reject-test",
+			"--", "bash", "-c", curlCMD,
+		)
+		out, err := cmd.CombinedOutput()
+		output := string(out)
+
+		if err == nil && !strings.Contains(output, "SSL") && !strings.Contains(output, "alert") {
+			lastErr = fmt.Errorf("expected connection with --tls-max %s to be rejected, but it succeeded: %s", rejectedTLSVersion, output)
+			log.Printf("%v... retrying\n", lastErr)
+			return false, nil
+		}
+		log.Printf("metrics endpoint correctly rejected connection capped at %s\n", rejectedTLSVersion)
+		return true, nil
+	})
+	if timeouterr != nil {
+		if lastErr != nil {
+			return lastErr
+		}
+		return timeouterr
+	}
+	return nil
+}
+
+// AssertResultServerRejectsTLSVersion verifies that the result server for the
+// given scan rejects connections limited to the given TLS version. This proves
+// the server's TLS floor is above the capped version by confirming the
+// handshake fails.
+func (f *Framework) AssertResultServerRejectsTLSVersion(scanName, rejectedTLSVersion string) error {
+	ocPath, err := exec.LookPath("oc")
+	if err != nil {
+		return fmt.Errorf("oc not found: %w", err)
+	}
+
+	var lastErr error
+	timeouterr := wait.Poll(RetryInterval, Timeout, func() (bool, error) {
+		clientCertSecret, err := f.KubeClient.CoreV1().Secrets(f.OperatorNamespace).Get(
+			context.TODO(), "result-client-cert-"+scanName, metav1.GetOptions{},
+		)
+		if err != nil {
+			lastErr = fmt.Errorf("failed to get client cert secret: %v", err)
+			log.Printf("%v... retrying\n", lastErr)
+			return false, nil
+		}
+
+		certB64 := base64.StdEncoding.EncodeToString(clientCertSecret.Data["tls.crt"])
+		keyB64 := base64.StdEncoding.EncodeToString(clientCertSecret.Data["tls.key"])
+
+		endpoint := fmt.Sprintf("https://%s-rs:8443/", scanName)
+		curlCMD := fmt.Sprintf(
+			"echo '%s' | base64 -d > /tmp/client.crt && "+
+				"echo '%s' | base64 -d > /tmp/client.key && "+
+				"curl -vks --tls-max %s --cert /tmp/client.crt --key /tmp/client.key %s 2>&1",
+			certB64, keyB64, rejectedTLSVersion, endpoint,
+		)
+
+		overrides, err := generateResultServerTestOverrides(curlCMD)
+		if err != nil {
+			return false, err
+		}
+
+		// #nosec G204
+		cmd := exec.Command(ocPath,
+			"run", "--rm", "-i", "--restart=Never",
+			"--image=registry.fedoraproject.org/fedora-minimal:latest",
+			"-n", f.OperatorNamespace, "--overrides="+overrides,
+			"rs-tls-reject-test",
+			"--", "bash", "-c", curlCMD,
+		)
+		out, err := cmd.CombinedOutput()
+		output := string(out)
+
+		if err == nil && !strings.Contains(output, "SSL") && !strings.Contains(output, "alert") {
+			lastErr = fmt.Errorf("expected result server connection with --tls-max %s to be rejected, but it succeeded: %s", rejectedTLSVersion, output)
+			log.Printf("%v... retrying\n", lastErr)
+			return false, nil
+		}
+		log.Printf("result server correctly rejected connection capped at %s\n", rejectedTLSVersion)
+		return true, nil
+	})
+	if timeouterr != nil {
+		if lastErr != nil {
+			return lastErr
+		}
+		return timeouterr
+	}
+	return nil
+}
+
+// WaitForNodesToBeSchedulable waits until all nodes in the cluster are
+// schedulable and ready. This is useful after changing the APIServer TLS
+// profile, which triggers a kube-apiserver rollout that temporarily cordons
+// nodes.
+func (f *Framework) WaitForNodesToBeSchedulable() error {
+	var lastErr error
+	timeouterr := wait.Poll(RetryInterval, 20*time.Minute, func() (bool, error) {
+		nodes, err := f.KubeClient.CoreV1().Nodes().List(context.TODO(), metav1.ListOptions{})
+		if err != nil {
+			lastErr = fmt.Errorf("failed to list nodes: %v", err)
+			log.Printf("%v... retrying\n", lastErr)
+			return false, nil
+		}
+		for _, node := range nodes.Items {
+			if node.Spec.Unschedulable {
+				lastErr = fmt.Errorf("node %s is unschedulable", node.Name)
+				log.Printf("%v... retrying\n", lastErr)
+				return false, nil
+			}
+			ready := false
+			for _, cond := range node.Status.Conditions {
+				if cond.Type == corev1.NodeReady && cond.Status == corev1.ConditionTrue {
+					ready = true
+					break
+				}
+			}
+			if !ready {
+				lastErr = fmt.Errorf("node %s is not ready", node.Name)
+				log.Printf("%v... retrying\n", lastErr)
+				return false, nil
+			}
+		}
+		return true, nil
+	})
+	if timeouterr != nil {
+		if lastErr != nil {
+			return lastErr
+		}
+		return timeouterr
+	}
+	return nil
+}
+
+// GetMachineConfigPoolConfigs returns a map of pool name → current rendered
+// MachineConfig name (Spec.Configuration.Name) for the given pool names.
+// Record these BEFORE a cluster change that triggers an MCO rollout so that
+// WaitForMachineConfigPoolsRollout can detect when new configs are applied.
+func (f *Framework) GetMachineConfigPoolConfigs(poolNames []string) (map[string]string, error) {
+	configs := make(map[string]string, len(poolNames))
+	for _, name := range poolNames {
+		pool := &mcfgv1.MachineConfigPool{}
+		key := types.NamespacedName{Name: name}
+		if err := f.Client.Get(context.TODO(), key, pool); err != nil {
+			return nil, fmt.Errorf("failed to get MachineConfigPool %s: %w", name, err)
+		}
+		configs[name] = pool.Spec.Configuration.Name
+		log.Printf("MachineConfigPool %s current rendered config: %s\n", name, configs[name])
+	}
+	return configs, nil
+}
+
+// WaitForMachineConfigPoolsRollout waits until every MachineConfigPool listed
+// in preConfigs has a NEW rendered MachineConfig name (different from the
+// pre-update value) AND reports that all machines are updated and available.
+// This is the correct signal after a change that triggers MCO node rollouts
+// (e.g. APIServer TLS profile change) — the MCO cordons, drains, and reboots
+// nodes one at a time per pool, which takes 16-20 minutes in CI.
+func (f *Framework) WaitForMachineConfigPoolsRollout(preConfigs map[string]string, timeout time.Duration) error {
+	poolNames := make([]string, 0, len(preConfigs))
+	for name := range preConfigs {
+		poolNames = append(poolNames, name)
+	}
+	log.Printf("Waiting for MachineConfigPool rollout to complete for pools %v\n", poolNames)
+
+	startTime := time.Now()
+	var lastErr error
+	timeouterr := wait.Poll(RetryInterval, timeout, func() (bool, error) {
+		for _, name := range poolNames {
+			pool := &mcfgv1.MachineConfigPool{}
+			key := types.NamespacedName{Name: name}
+			if err := f.Client.Get(context.TODO(), key, pool); err != nil {
+				lastErr = fmt.Errorf("failed to get MachineConfigPool %s: %v", name, err)
+				log.Printf("%v... retrying\n", lastErr)
+				return false, nil
+			}
+
+			// Wait for a new rendered config to appear.
+			if pool.Spec.Configuration.Name == preConfigs[name] {
+				lastErr = fmt.Errorf("MachineConfigPool %s still has old rendered config %s", name, preConfigs[name])
+				log.Printf("%v... retrying\n", lastErr)
+				return false, nil
+			}
+
+			// Wait for all machines to be updated with the new config.
+			if pool.Status.UpdatedMachineCount != pool.Status.MachineCount {
+				lastErr = fmt.Errorf("MachineConfigPool %s: updated %d/%d machines",
+					name, pool.Status.UpdatedMachineCount, pool.Status.MachineCount)
+				log.Printf("%v... retrying\n", lastErr)
+				return false, nil
+			}
+
+			// Ensure no machines are unavailable.
+			if pool.Status.UnavailableMachineCount != 0 {
+				lastErr = fmt.Errorf("MachineConfigPool %s: %d machines still unavailable",
+					name, pool.Status.UnavailableMachineCount)
+				log.Printf("%v... retrying\n", lastErr)
+				return false, nil
+			}
+
+			log.Printf("MachineConfigPool %s rollout complete: new config %s, %d/%d machines updated\n",
+				name, pool.Spec.Configuration.Name, pool.Status.UpdatedMachineCount, pool.Status.MachineCount)
+		}
+		log.Printf("All MachineConfigPool rollouts completed in %s\n", time.Since(startTime).Round(time.Second))
+		return true, nil
+	})
+	if timeouterr != nil {
+		if lastErr != nil {
+			return lastErr
+		}
+		return timeouterr
+	}
+	return nil
+}
+
+// extractTLSProfileForTest mirrors the operator's logic for determining
+// which TLS profile to use based on the APIServer adherence policy.
+func extractTLSProfileForTest(apiServer *configv1.APIServer) *configv1.TLSSecurityProfile {
+	switch apiServer.Spec.TLSAdherence {
+	case configv1.TLSAdherencePolicyStrictAllComponents:
+		if apiServer.Spec.TLSSecurityProfile != nil {
+			return apiServer.Spec.TLSSecurityProfile
+		}
+		return &configv1.TLSSecurityProfile{
+			Type: configv1.TLSProfileIntermediateType,
+		}
+	default:
+		// When adherence is not strict, the operator uses secure defaults
+		// (Intermediate profile from library-go's SecureTLSConfig).
+		return &configv1.TLSSecurityProfile{
+			Type: configv1.TLSProfileIntermediateType,
+		}
+	}
+}
+
+// GetOperatorPods returns the compliance-operator pods in the operator namespace.
+func (f *Framework) GetOperatorPods() ([]corev1.Pod, error) {
+	podList, err := f.KubeClient.CoreV1().Pods(f.OperatorNamespace).List(context.TODO(), metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list pods: %w", err)
+	}
+	var operatorPods []corev1.Pod
+	for _, pod := range podList.Items {
+		if strings.Contains(pod.Name, "compliance-operator") &&
+			!strings.Contains(pod.Name, "compliance-operator-result") {
+			operatorPods = append(operatorPods, pod)
+		}
+	}
+	return operatorPods, nil
+}
+
+// WaitForOperatorPodRestart waits until the operator pod has a different UID
+// than the one provided, indicating the pod has been restarted.
+func (f *Framework) WaitForOperatorPodRestart(originalPodUID types.UID) error {
+	return wait.Poll(RetryInterval, Timeout, func() (bool, error) {
+		pods, err := f.GetOperatorPods()
+		if err != nil {
+			log.Printf("Error getting operator pods: %v... retrying\n", err)
+			return false, nil
+		}
+		for _, pod := range pods {
+			if pod.UID != originalPodUID && pod.Status.Phase == corev1.PodRunning {
+				log.Printf("Operator pod restarted: new UID %s\n", pod.UID)
+				return true, nil
+			}
+		}
+		log.Println("Waiting for operator pod to restart...")
+		return false, nil
+	})
+}
+
+// IsOCPVersionAtLeast checks whether the cluster is running at least the
+// specified OCP version (e.g. 4, 22 for OCP 4.22). Returns false if the
+// ClusterVersion resource cannot be fetched or has no history.
+func (f *Framework) IsOCPVersionAtLeast(major, minor int) (bool, error) {
+	clusterVersion := &configv1.ClusterVersion{}
+	key := types.NamespacedName{Name: "version"}
+	if err := f.Client.Get(context.TODO(), key, clusterVersion); err != nil {
+		return false, fmt.Errorf("failed to get ClusterVersion: %w", err)
+	}
+	if len(clusterVersion.Status.History) == 0 {
+		return false, fmt.Errorf("ClusterVersion has no history entries")
+	}
+	version := clusterVersion.Status.History[0].Version
+	if !semver.IsValid("v" + version) {
+		return false, fmt.Errorf("unexpected version format: %s", version)
+	}
+	return semver.Compare("v"+version, fmt.Sprintf("v%d.%d.0", major, minor)) >= 0, nil
 }

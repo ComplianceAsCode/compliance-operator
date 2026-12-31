@@ -65,18 +65,22 @@ DEFAULT_TAG=latest
 # or your e2e tests.
 TAG?=$(DEFAULT_TAG)
 
+# Konflux dev image defaults — must match config/manager/deployment.yaml
+DEFAULT_KONFLUX_REPO=quay.io/redhat-user-workloads/ocp-isc-tenant
+DEFAULT_KONFLUX_TAG=master
+
 OPENSCAP_NAME=openscap-ocp
 DEFAULT_OPENSCAP_TAG=latest
 OPENSCAP_TAG?=$(DEFAULT_OPENSCAP_TAG)
 OPENSCAP_DOCKER_FILE=./images/openscap/Containerfile
-DEFAULT_OPENSCAP_IMAGE=$(DEFAULT_REPO)/$(OPENSCAP_NAME):$(DEFAULT_OPENSCAP_TAG)
+DEFAULT_OPENSCAP_IMAGE=$(DEFAULT_KONFLUX_REPO)/$(APP_NAME)-openscap-dev:$(DEFAULT_KONFLUX_TAG)
 OPENSCAP_IMAGE?=$(DEFAULT_OPENSCAP_IMAGE)
 
 # Image path to use. Set this if you want to use a specific path for building
 # or your e2e tests. This is overwritten if we build the image and push it to
 # the cluster or if we're on CI.
 OPERATOR_TAG_BASE=$(IMAGE_REPO)/$(APP_NAME)
-OPERATOR_IMAGE?=$(OPERATOR_TAG_BASE):$(TAG)
+OPERATOR_IMAGE?=$(DEFAULT_OPERATOR_IMAGE)
 
 # Build variables
 # ===============
@@ -120,7 +124,7 @@ TEST_DEPLOY=$(TEST_SETUP_DIR)/deploy_rbac.yaml
 # 	make e2e E2E_GO_TEST_FLAGS="-v -run TestE2E/Parallel_tests/TestScanWithNodeSelectorFiltersCorrectly"
 E2E_GO_TEST_FLAGS?=-v -test.timeout 120m
 
-# By default we run all tests; available options: all, parallel, deployment, config, serial
+# By default we run all tests; available options: all, deployment, config, serial
 E2E_TEST_TYPE?=all
 
 # By default, the test runner won't cleanup resources from failed test runs. Set this
@@ -139,10 +143,16 @@ E2E_USE_DEFAULT_IMAGES?=false
 E2E_SKIP_CONTAINER_BUILD?=false
 
 # Used for substitutions
-DEFAULT_CONTENT_IMAGE=ghcr.io/complianceascode/k8scontent:latest
+DEFAULT_CONTENT_IMAGE=$(DEFAULT_KONFLUX_REPO)/$(APP_NAME)-content-dev:$(DEFAULT_KONFLUX_TAG)
 CONTENT_IMAGE?=$(DEFAULT_CONTENT_IMAGE)
 # Specifies the image path to use for the content in the tests
-E2E_CONTENT_IMAGE_PATH?=ghcr.io/complianceascode/k8scontent:latest
+E2E_CONTENT_IMAGE_PATH?=$(DEFAULT_CONTENT_IMAGE)
+# Extra content images for the authorization tests: one for the bundles and
+# scans of the tenant namespaces, one for the control bundle and scan of the
+# operator namespace. Both must differ from E2E_CONTENT_IMAGE_PATH; empty
+# means the suite's defaults (see tests/e2e/authorization/main_test.go).
+E2E_FOREIGN_CONTENT_IMAGE_PATH?=
+E2E_CTRL_CONTENT_IMAGE_PATH?=
 # We specifically omit the tag here since we use this for testing
 # different images referenced by different tags.
 E2E_BROKEN_CONTENT_IMAGE_PATH?=ghcr.io/complianceascode/test-broken-content-ocp
@@ -199,7 +209,7 @@ ifeq ($(USE_IMAGE_DIGESTS), true)
 endif
 
 # Image URL to use all building/pushing image targets
-IMG ?= $(IMAGE_TAG_BASE):$(TAG)
+IMG ?= $(DEFAULT_OPERATOR_IMAGE)
 # ENVTEST_K8S_VERSION refers to the version of kubebuilder assets to be downloaded by envtest binary.
 ENVTEST_K8S_VERSION = 1.23
 
@@ -254,7 +264,7 @@ endif
 CATALOG_DEPLOY_NS ?= $(NAMESPACE)
 
 BUNDLE_CSV_FILE=bundle/manifests/compliance-operator.clusterserviceversion.yaml
-DEFAULT_OPERATOR_IMAGE=$(DEFAULT_REPO)/$(APP_NAME):$(DEFAULT_TAG)
+DEFAULT_OPERATOR_IMAGE=$(DEFAULT_KONFLUX_REPO)/$(APP_NAME)-dev:$(DEFAULT_KONFLUX_TAG)
 
 ##@ General
 
@@ -388,8 +398,23 @@ endif
 
 .PHONY: update-version-numbers
 update-version-numbers: check-operator-version ## Set skip range and version numbers in manifests.
+	@CURRENT_VERSION=$$(grep '^VERSION?=' version.Makefile | cut -d= -f2); \
+	if [ "$$CURRENT_VERSION" = "$(VERSION)-dev" ]; then \
+		echo "Releasing dev version $$CURRENT_VERSION as $(VERSION); removing -dev suffix"; \
+		sed -i 's/^ARG CO_NEW_VERSION=.*/ARG CO_NEW_VERSION="$(VERSION)"/' bundle.openshift.Dockerfile; \
+	elif [ "$(VERSION)" != "$$CURRENT_VERSION" ]; then \
+		sed -i "s/^ARG CO_OLD_VERSION=.*/ARG CO_OLD_VERSION=\"$$CURRENT_VERSION\"/" bundle.openshift.Dockerfile; \
+		sed -i 's/^ARG CO_NEW_VERSION=.*/ARG CO_NEW_VERSION="$(VERSION)"/' bundle.openshift.Dockerfile; \
+		sed -i "s/^PREVIOUS_VERSION?=.*/PREVIOUS_VERSION?=$$CURRENT_VERSION/" version.Makefile; \
+	fi
+	sed -i 's/^VERSION?=.*/VERSION?=$(VERSION)/' version.Makefile
+	sed -i 's/Version = ".*"/Version = "$(VERSION)"/' version/version.go
+	sed -i 's/version=.*/version=$(VERSION)/' images/operator/Dockerfile
+	sed -i 's/version=.*/version=$(VERSION)/' images/openscap/Containerfile
+	sed -i 's/version=.*/version=$(VERSION)/' images/must-gather/Containerfile
 	sed -i "s/\(^  version: \).*/\1$(VERSION)/" config/manifests/bases/compliance-operator.clusterserviceversion.yaml
-	sed -i "s/\(^  replaces: compliance-operator.v\).*/\1$(PREVIOUS_VERSION)/" config/manifests/bases/compliance-operator.clusterserviceversion.yaml
+	@PREV=$$(grep '^PREVIOUS_VERSION?=' version.Makefile | cut -d= -f2); \
+	sed -i "s/\(^  replaces: compliance-operator.v\).*/\1$$PREV/" config/manifests/bases/compliance-operator.clusterserviceversion.yaml
 	sed -i "s/\(olm.skipRange: '>=.*\)<.*'/\1<$(VERSION)'/" config/manifests/bases/compliance-operator.clusterserviceversion.yaml
 	sed -i "s/\(\"name\": \"compliance-operator.v\).*\"/\1$(VERSION)\"/" catalog/preamble.json
 	sed -i "s/\(\"skipRange\": \">=.*\)<.*\"/\1<$(VERSION)\"/" catalog/preamble.json
@@ -623,27 +648,54 @@ endif
 	@$(GO) test -v ./pkg/utils/ -ginkgo.v
 
 .PHONY: e2e
-e2e: e2e-set-image prep-e2e e2e-parallel e2e-scan-config e2e-deployment e2e-test-wait e2e-serial ## Run full end-to-end tests that exercise content on an operational cluster.
+e2e: e2e-set-image prep-e2e e2e-scan-config e2e-deployment e2e-test-wait e2e-remediation e2e-authorization ## Run full end-to-end tests that exercise content on an operational cluster.
 
 .PHONY: e2e
 e2e-test-wait:
 	./utils/e2e-test-wait.sh
 
-.PHONY: e2e-parallel
-e2e-parallel: e2e-set-image prep-e2e ## Run non-destructive end-to-end tests concurrently.
-	@LOG_CONTAINER_OUTPUT=1 CONTENT_IMAGE=$(E2E_CONTENT_IMAGE_PATH) BROKEN_CONTENT_IMAGE=$(E2E_BROKEN_CONTENT_IMAGE_PATH) $(GO) test ./tests/e2e/parallel $(E2E_GO_TEST_FLAGS) -args $(E2E_ARGS) | tee tests/e2e-parallel.log
-
 .PHONY: e2e-scan-config
 e2e-scan-config: e2e-set-image prep-e2e ## Run scan and suite configuration end-to-end tests concurrently.
 	@LOG_CONTAINER_OUTPUT=1 CONTENT_IMAGE=$(E2E_CONTENT_IMAGE_PATH) BROKEN_CONTENT_IMAGE=$(E2E_BROKEN_CONTENT_IMAGE_PATH) $(GO) test ./tests/e2e/scan-config $(E2E_GO_TEST_FLAGS) -args $(E2E_ARGS) | tee tests/e2e-scan-config.log
+
+.PHONY: e2e-authorization
+# The authorization tests watch two tenant namespaces besides the operator's
+# own, like a MultiNamespace install, so they need no MachineConfigPool lanes
+# and skip their setup. The cluster-wide change the tests make (the AUTHORIZED_
+# NAMESPACES operator env) is restored on cleanup. FOREIGN_CONTENT_IMAGE and
+# CTRL_CONTENT_IMAGE override the two extra content images the tests use (see
+# tests/e2e/authorization/main_test.go).
+e2e-authorization: e2e-set-image prep-e2e ## Run the end-to-end tests of what the operator does in watched namespaces that need authorization.
+	@LOG_CONTAINER_OUTPUT=1 SKIP_MCP_SETUP=1 CONTENT_IMAGE=$(E2E_CONTENT_IMAGE_PATH) FOREIGN_CONTENT_IMAGE=$(E2E_FOREIGN_CONTENT_IMAGE_PATH) CTRL_CONTENT_IMAGE=$(E2E_CTRL_CONTENT_IMAGE_PATH) $(GO) test ./tests/e2e/authorization $(E2E_GO_TEST_FLAGS) -args $(E2E_ARGS) | tee tests/e2e-authorization.log
 
 .PHONY: e2e-deployment
 e2e-deployment: e2e-set-image prep-e2e ## Run operator deployment end-to-end tests concurrently.
 	@LOG_CONTAINER_OUTPUT=1 CONTENT_IMAGE=$(E2E_CONTENT_IMAGE_PATH) BROKEN_CONTENT_IMAGE=$(E2E_BROKEN_CONTENT_IMAGE_PATH) $(GO) test ./tests/e2e/deployment $(E2E_GO_TEST_FLAGS) -args $(E2E_ARGS) | tee tests/e2e-deployment-test.log
 
+.PHONY: e2e-remediation
+# Number of isolated MachineConfigPool lanes the remediation tests that reboot
+# nodes run across in parallel (one worker node per lane). Capped at the worker
+# count minus one: that spare worker stays out of the lanes, so the operator
+# and the pods evicted during lane reboots have somewhere to go. 5 lanes need 6
+# workers, which the e2e-aws-serial CI job provisions (COMPUTE_NODE_REPLICAS).
+E2E_PARALLEL_POOLS?=5
+# How many remediation tests run at once. A lane test keeps its slot while it
+# waits for a lane, so this should cover all of the suite's parallel tests, or
+# the ones that need no lane wait behind the lane tests.
+E2E_REMEDIATION_PARALLELISM?=30
+# Set to true on a cluster you keep: after the run, the lane nodes go back to
+# the worker pool and the lane pools are deleted. CI clusters are discarded
+# after the run, so it's off by default.
+E2E_RESTORE_TEST_POOLS?=false
+e2e-remediation: e2e-set-image prep-e2e ## Run remediation end-to-end tests; the ones that reboot nodes run in parallel across E2E_PARALLEL_POOLS lanes.
+	@LOG_CONTAINER_OUTPUT=1 CONTENT_IMAGE=$(E2E_CONTENT_IMAGE_PATH) BROKEN_CONTENT_IMAGE=$(E2E_BROKEN_CONTENT_IMAGE_PATH) E2E_PARALLEL_POOLS=$(E2E_PARALLEL_POOLS) $(GO) test ./tests/e2e/remediation $(E2E_GO_TEST_FLAGS) -parallel $(E2E_REMEDIATION_PARALLELISM) -args $(E2E_ARGS) -restoreTestPools=$(E2E_RESTORE_TEST_POOLS) | tee tests/e2e-remediation.log
+
 .PHONY: e2e-serial
-e2e-serial: e2e-set-image prep-e2e ## Run destructive end-to-end tests serially.
-	@LOG_CONTAINER_OUTPUT=1 CONTENT_IMAGE=$(E2E_CONTENT_IMAGE_PATH) BROKEN_CONTENT_IMAGE=$(E2E_BROKEN_CONTENT_IMAGE_PATH) $(GO) test ./tests/e2e/serial $(E2E_GO_TEST_FLAGS) -args $(E2E_ARGS) | tee tests/e2e-serial.log
+# The serial suite is gone; its lane tests run in the remediation suite. This
+# alias stays until the openshift/release change (ROX-37663) drops the
+# e2e-aws-serial job, which runs make e2e-serial on every PR (as does the
+# optional e2e-aws-serial-arm job).
+e2e-serial: e2e-remediation ## Deprecated alias of e2e-remediation, for the e2e-aws-serial CI job.
 
 .PHONY: e2e-tailoring
 e2e-tailoring: e2e-set-image prep-e2e ## Run profile tailoring end-to-end tests.

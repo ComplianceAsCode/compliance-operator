@@ -11,6 +11,10 @@ var (
 	complianceOperatorName      = "compliance-operator"
 )
 
+// ScanNamespaceLabel carries the namespace of the scan that produced a result
+// ConfigMap.
+const ScanNamespaceLabel = "compliance.openshift.io/scan-namespace"
+
 type RunModeType string
 
 const (
