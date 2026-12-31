@@ -1,95 +1,144 @@
 #!/bin/bash
+# Collect Compliance Operator data in the layout written by `oc adm inspect`.
+#
+# Readers such as omc only treat a directory as a must-gather when it contains
+# namespaces/ and cluster-scoped-resources/, and they look up objects at:
+#
+#   namespaces/<namespace>/<group>/<plural>.yaml
+#   namespaces/<namespace>/pods/<pod>/<container>/<container>/logs/current.log
+#   cluster-scoped-resources/<group>/<plural>.yaml
+#   cluster-scoped-resources/<group>/<plural>/<name>.yaml
+#   cluster-scoped-resources/apiextensions.k8s.io/customresourcedefinitions/<crd>.yaml
+#
+# Scan artifacts copied off the result PVCs are not Kubernetes objects. They
+# stay beside that tree, under raw-results/.
 set -Euox pipefail
 
 COMPONENT="compliance"
 BIN=oc
 LOGS_DIR=${LOGS_DIR:-must-gather-logs}
+NS_LIST=""
 
-# Get API resources
-APIRESOURCES=$(${BIN} get crds -o jsonpath="{.items[*].metadata.name}" | tr ' ' '\n' | grep ${COMPONENT})
-
-for APIRESOURCE in ${APIRESOURCES[@]}
-do
-  NAMESPACES=$(${BIN} get ${APIRESOURCE} --all-namespaces=true -o jsonpath='{range .items[*]}{@.metadata.namespace}{"\n"}{end}' | uniq)
-  for NAMESPACE in ${NAMESPACES[@]}
-  do
-    mkdir -p ${LOGS_DIR}/${NAMESPACE}/${APIRESOURCE}
-    ${BIN} describe ${APIRESOURCE} -n ${NAMESPACE} > ${LOGS_DIR}/${NAMESPACE}/${APIRESOURCE}/describe.log
-    ${BIN} get ${APIRESOURCE} -n ${NAMESPACE} -o=yaml > ${LOGS_DIR}/${NAMESPACE}/${APIRESOURCE}/get.yaml
-  done
-done
-
-function extract_raw_results(){
-    SCAN=$1
-    mkdir ${RAW_RESULTS_DIR}/${SCAN}
-    CLAIMNAME=$(${BIN} get pvc -n ${NAMESPACE} ${SCAN} -ojsonpath='{.metadata.name}')
-    # The EXTRACT_POD_NAME needs to match the pod name in fetch-raw-results-pod-template.yaml
-    EXTRACT_POD_NAME="must-gather-raw-results-${CLAIMNAME}"
-    sed s/%CLAIMNAME%/${CLAIMNAME}/g /usr/share/fetch-raw-results-pod-template.yaml > ${EXTRACT_PODS_DIR}/${EXTRACT_POD_NAME}-pod.yaml
-
-    ${BIN} create -n ${NAMESPACE} -f ${EXTRACT_PODS_DIR}/${EXTRACT_POD_NAME}-pod.yaml
-    ${BIN} wait -n ${NAMESPACE} --for=condition=Ready pod/${EXTRACT_POD_NAME}
-    ${BIN} cp -n ${NAMESPACE} ${EXTRACT_POD_NAME}:/scan-results ${RAW_RESULTS_DIR}/${SCAN}
-    ${BIN} delete pod -n ${NAMESPACE} ${EXTRACT_POD_NAME}
+# write_get runs `oc get "$@" -o yaml` into outfile. A missing resource is
+# skipped so one empty type does not abort the gather.
+write_get() {
+  local outfile="$1"
+  shift
+  mkdir -p "$(dirname "${outfile}")"
+  local tmp
+  tmp=$(mktemp "${outfile}.XXXXXX")
+  if "${BIN}" get "$@" -o yaml > "${tmp}"; then
+    mv "${tmp}" "${outfile}"
+  else
+    rm -f "${tmp}"
+  fi
 }
 
-NAMESPACE="openshift-compliance"
-SCANS=$(${BIN} get scans -n ${NAMESPACE} -o jsonpath="{.items[*].metadata.name}")
-RAW_RESULTS_DIR=${LOGS_DIR}/${NAMESPACE}/raw-results/
-EXTRACT_PODS_DIR=${RAW_RESULTS_DIR}/extract-pods/
-mkdir -p ${EXTRACT_PODS_DIR}
-for SCAN in ${SCANS[@]}
+add_namespace() {
+  case " ${NS_LIST} " in
+    *" $1 "*) ;;
+    *) NS_LIST="${NS_LIST} $1" ;;
+  esac
+}
+
+# Compliance CRDs. A CRD name is <plural>.<group>.
+APIRESOURCES=$(${BIN} get crds -o jsonpath='{.items[*].metadata.name}' | tr ' ' '\n' | grep "${COMPONENT}" || true)
+
+for APIRESOURCE in ${APIRESOURCES}
 do
-    extract_raw_results ${SCAN} &
+  plural="${APIRESOURCE%%.*}"
+  group="${APIRESOURCE#*.}"
+  scope=$(${BIN} get crd "${APIRESOURCE}" -o jsonpath='{.spec.scope}' 2>/dev/null || echo Namespaced)
+  if [ "${scope}" = "Cluster" ]; then
+    write_get "${LOGS_DIR}/cluster-scoped-resources/${group}/${plural}.yaml" "${APIRESOURCE}"
+    continue
+  fi
+  NAMESPACES=$(${BIN} get "${APIRESOURCE}" --all-namespaces=true -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}' | awk 'NF' | sort -u || true)
+  for NAMESPACE in ${NAMESPACES}
+  do
+    write_get "${LOGS_DIR}/namespaces/${NAMESPACE}/${group}/${plural}.yaml" "${APIRESOURCE}" -n "${NAMESPACE}"
+    add_namespace "${NAMESPACE}"
+  done
 done
-# Let's wait for all raw-results to be extracted
+
+# CRDs themselves, so a reader can resolve names such as "compliancescan".
+for APIRESOURCE in ${APIRESOURCES}
+do
+  write_get "${LOGS_DIR}/cluster-scoped-resources/apiextensions.k8s.io/customresourcedefinitions/${APIRESOURCE}.yaml" crd "${APIRESOURCE}"
+done
+
+# No compliance objects yet: still collect the default operator namespace.
+if [ -z "${NS_LIST}" ]; then
+  NS_LIST="openshift-compliance"
+fi
+
+for NAMESPACE in ${NS_LIST}
+do
+  write_get "${LOGS_DIR}/namespaces/${NAMESPACE}/core/configmaps.yaml" configmaps -n "${NAMESPACE}"
+  write_get "${LOGS_DIR}/namespaces/${NAMESPACE}/core/events.yaml" events -n "${NAMESPACE}"
+  write_get "${LOGS_DIR}/namespaces/${NAMESPACE}/core/services.yaml" services -n "${NAMESPACE}"
+  write_get "${LOGS_DIR}/namespaces/${NAMESPACE}/core/serviceaccounts.yaml" serviceaccounts -n "${NAMESPACE}"
+  write_get "${LOGS_DIR}/namespaces/${NAMESPACE}/core/persistentvolumeclaims.yaml" persistentvolumeclaims -n "${NAMESPACE}"
+  write_get "${LOGS_DIR}/namespaces/${NAMESPACE}/core/pods.yaml" pods -n "${NAMESPACE}"
+  write_get "${LOGS_DIR}/namespaces/${NAMESPACE}/route.openshift.io/routes.yaml" routes -n "${NAMESPACE}"
+  write_get "${LOGS_DIR}/namespaces/${NAMESPACE}/rbac.authorization.k8s.io/roles.yaml" roles -n "${NAMESPACE}"
+  write_get "${LOGS_DIR}/namespaces/${NAMESPACE}/rbac.authorization.k8s.io/rolebindings.yaml" rolebindings -n "${NAMESPACE}"
+  write_get "${LOGS_DIR}/namespaces/${NAMESPACE}/coordination.k8s.io/leases.yaml" leases -n "${NAMESPACE}"
+
+  PODS=$(${BIN} get pods -n "${NAMESPACE}" -o jsonpath='{.items[*].metadata.name}' 2>/dev/null || true)
+  for POD in ${PODS}
+  do
+    CONTAINERS=$(${BIN} get pod "${POD}" -n "${NAMESPACE}" -o jsonpath='{.spec.containers[*].name}' 2>/dev/null || true)
+    for CONTAINER in ${CONTAINERS}
+    do
+      mkdir -p "${LOGS_DIR}/namespaces/${NAMESPACE}/pods/${POD}/${CONTAINER}/${CONTAINER}/logs"
+      ${BIN} logs -n "${NAMESPACE}" "${POD}" -c "${CONTAINER}" \
+        > "${LOGS_DIR}/namespaces/${NAMESPACE}/pods/${POD}/${CONTAINER}/${CONTAINER}/logs/current.log" 2>/dev/null || true
+    done
+  done
+done
+
+# PersistentVolumes are cluster-scoped. The previous script collected every PV.
+write_get "${LOGS_DIR}/cluster-scoped-resources/core/persistentvolumes.yaml" persistentvolumes
+
+# ClusterRoles and ClusterRoleBindings whose names contain "compliance".
+for APIRESOURCE in clusterroles clusterrolebindings
+do
+  NAMES=$(${BIN} get "${APIRESOURCE}" -o jsonpath='{.items[*].metadata.name}' | tr ' ' '\n' | grep "${COMPONENT}" || true)
+  for NAME in ${NAMES}
+  do
+    write_get "${LOGS_DIR}/cluster-scoped-resources/rbac.authorization.k8s.io/${APIRESOURCE}/${NAME}.yaml" "${APIRESOURCE}" "${NAME}"
+  done
+done
+
+# Raw scan results copied from each scan's result PVC. Not a Kubernetes object,
+# so this stays outside namespaces/ and cluster-scoped-resources/.
+RAW_RESULTS_DIR=${LOGS_DIR}/raw-results
+EXTRACT_PODS_DIR=${RAW_RESULTS_DIR}/extract-pods
+mkdir -p "${EXTRACT_PODS_DIR}"
+
+extract_raw_results() {
+  local ns="$1"
+  local scan="$2"
+  mkdir -p "${RAW_RESULTS_DIR}/${ns}/${scan}"
+  local claimname
+  claimname=$(${BIN} get pvc -n "${ns}" "${scan}" -o jsonpath='{.metadata.name}')
+  # EXTRACT_POD_NAME must match the pod name in fetch-raw-results-pod-template.yaml
+  local extract_pod_name="must-gather-raw-results-${claimname}"
+  sed "s/%CLAIMNAME%/${claimname}/g" /usr/share/fetch-raw-results-pod-template.yaml > "${EXTRACT_PODS_DIR}/${extract_pod_name}-pod.yaml"
+
+  ${BIN} create -n "${ns}" -f "${EXTRACT_PODS_DIR}/${extract_pod_name}-pod.yaml"
+  ${BIN} wait -n "${ns}" --for=condition=Ready "pod/${extract_pod_name}"
+  ${BIN} cp -n "${ns}" "${extract_pod_name}:/scan-results" "${RAW_RESULTS_DIR}/${ns}/${scan}"
+  ${BIN} delete pod -n "${ns}" "${extract_pod_name}"
+}
+
+for NAMESPACE in ${NS_LIST}
+do
+  SCANS=$(${BIN} get scans -n "${NAMESPACE}" -o jsonpath='{.items[*].metadata.name}' 2>/dev/null || true)
+  for SCAN in ${SCANS}
+  do
+    extract_raw_results "${NAMESPACE}" "${SCAN}" &
+  done
+done
 wait
-
-# Pod logs, describes
-NAMESPACES=(openshift-compliance)
-APIRESOURCES=(configmaps pods routes roles rolebindings serviceaccounts services leases events pvc pv)
-
-for NAMESPACE in ${NAMESPACES[@]}
-do
-  PODS=$(${BIN} get pods -n ${NAMESPACE} -o jsonpath="{.items[*].metadata.name}")
-  mkdir -p ${LOGS_DIR}/${NAMESPACE}/pods
-  for POD in ${PODS[@]}
-  do
-    ${BIN} logs --all-containers=true -n ${NAMESPACE} ${POD} > ${LOGS_DIR}/${NAMESPACE}/pods/${POD}.log
-  done
-
-  for APIRESOURCE in ${APIRESOURCES[@]}
-  do
-    mkdir -p ${LOGS_DIR}/${NAMESPACE}/${APIRESOURCE}
-    ${BIN} describe ${APIRESOURCE} -n ${NAMESPACE} > ${LOGS_DIR}/${NAMESPACE}/${APIRESOURCE}/describe.log
-    ${BIN} get ${APIRESOURCE} -n ${NAMESPACE} -o=yaml > ${LOGS_DIR}/${NAMESPACE}/${APIRESOURCE}/get.yaml
-  done
-done
-
-
-# Clusterroles and clusterrolebindings
-KEY="compliance"
-NAMESPACE="openshift-compliance"
-APIRESOURCES=(clusterroles clusterrolebindings)
-
-for APIRESOURCE in ${APIRESOURCES[@]}
-do
-  NAMES=$(${BIN} get ${APIRESOURCE} -o jsonpath="{.items[*].metadata.name}" | tr ' ' '\n' | grep ${KEY})
-  for NAME in ${NAMES[@]}
-  do
-    mkdir -p ${LOGS_DIR}/${NAMESPACE}/${APIRESOURCE}
-    ${BIN} describe ${APIRESOURCE} ${NAME} > ${LOGS_DIR}/${NAMESPACE}/${APIRESOURCE}/${NAME}-describe.log
-    ${BIN} get ${APIRESOURCE} ${NAME} -o=yaml > ${LOGS_DIR}/${NAMESPACE}/${APIRESOURCE}/${NAME}.yaml
-  done
-done
-
-
-# Operator pods
-PODS=$(${BIN} get pods -n ${NAMESPACE} -o jsonpath="{.items[*].metadata.name}" | tr ' ' '\n' | grep ${KEY})
-mkdir -p ${LOGS_DIR}/${NAMESPACE}/pods
-for POD in ${PODS[@]}
-do
-  ${BIN} logs --all-containers=true -n ${NAMESPACE} ${POD} > ${LOGS_DIR}/${NAMESPACE}/pods/${POD}.log
-  ${BIN} describe pods ${POD} -n ${NAMESPACE} > ${LOGS_DIR}/${NAMESPACE}/pods/${POD}-describe.log
-  ${BIN} get pods ${POD} -n ${NAMESPACE} -o=yaml > ${LOGS_DIR}/${NAMESPACE}/pods/${POD}.yaml
-done
